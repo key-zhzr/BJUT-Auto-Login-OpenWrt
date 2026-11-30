@@ -5,20 +5,26 @@ import android.content.Context
 import android.content.Intent
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.view.ViewTreeObserver
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,6 +36,105 @@ import java.util.Locale
 class MainActivity : TauriActivity() {
   private var appWebView: WebView? = null
   @Volatile private var pendingQuickAction: String? = null
+  @Volatile private var appThemeDarkOverride: Boolean? = null
+  @Volatile private var lastInsetTopDp = 0f
+  @Volatile private var lastInsetRightDp = 0f
+  @Volatile private var lastInsetBottomDp = 0f
+  @Volatile private var lastInsetLeftDp = 0f
+  @Volatile private var lastInsetSignature = ""
+  @Volatile private var lastKeyboardState = ""
+  @Volatile private var allowWebViewLongPress = false
+
+  private fun isSystemNightMode(config: Configuration = resources.configuration): Boolean {
+    return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+  }
+
+  private fun applySystemBars(isDark: Boolean, bgColorInt: Int? = null) {
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    val barStyle = if (isDark) {
+      SystemBarStyle.dark(Color.TRANSPARENT)
+    } else {
+      SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+    }
+    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+    WindowInsetsControllerCompat(window, window.decorView).apply {
+      isAppearanceLightStatusBars = !isDark
+      isAppearanceLightNavigationBars = !isDark
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isStatusBarContrastEnforced = false
+      window.isNavigationBarContrastEnforced = false
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val lp = window.attributes
+      val targetCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+      } else {
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
+      if (lp.layoutInDisplayCutoutMode != targetCutoutMode) {
+        lp.layoutInDisplayCutoutMode = targetCutoutMode
+        window.attributes = lp
+      }
+    }
+    if (bgColorInt != null) {
+      window.decorView.setBackgroundColor(bgColorInt)
+      appWebView?.setBackgroundColor(bgColorInt)
+    }
+  }
+
+  private fun pushSafeAreaInsets(webView: WebView, insets: WindowInsetsCompat) {
+    val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+    val top = (bars.top / density).coerceAtLeast(0f)
+    val right = (bars.right / density).coerceAtLeast(0f)
+    val bottom = (bars.bottom / density).coerceAtLeast(0f)
+    val left = (bars.left / density).coerceAtLeast(0f)
+    lastInsetTopDp = top
+    lastInsetRightDp = right
+    lastInsetBottomDp = bottom
+    lastInsetLeftDp = left
+    val t = String.format(Locale.US, "%.2f", top)
+    val r = String.format(Locale.US, "%.2f", right)
+    val b = String.format(Locale.US, "%.2f", bottom)
+    val l = String.format(Locale.US, "%.2f", left)
+    val signature = "$t,$r,$b,$l"
+    if (signature != lastInsetSignature) {
+      lastInsetSignature = signature
+      webView.post {
+        webView.evaluateJavascript("window.__nativeSafeAreaInsets?.($signature)", null)
+      }
+    }
+  }
+
+  private fun pushKeyboardState(webView: WebView, insets: WindowInsetsCompat) {
+    val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+    val frame = android.graphics.Rect()
+    webView.getWindowVisibleDisplayFrame(frame)
+    val position = IntArray(2)
+    webView.getLocationOnScreen(position)
+    val windowBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      windowManager.currentWindowMetrics.bounds.bottom
+    } else {
+      val size = android.graphics.Point()
+      @Suppress("DEPRECATION")
+      windowManager.defaultDisplay.getRealSize(size)
+      size.y
+    }
+    val bottom = if (visible) minOf(frame.bottom, windowBottom - insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+      else frame.bottom
+    val available = (bottom - position[1]).coerceIn(0, webView.height) / resources.displayMetrics.density
+    val state = "$visible,${available.toInt()}"
+    if (state != lastKeyboardState) {
+      lastKeyboardState = state
+      webView.post {
+        if (visible && webView.scrollY != 0) {
+          webView.scrollTo(0, 0)
+        }
+        webView.evaluateJavascript("window.__nativeKeyboardChanged?.($state)", null)
+      }
+    }
+  }
   private fun acceptQuickAction(intent: Intent?) {
     val uri = intent?.dataString.orEmpty()
     val action = if (uri.isNotEmpty()) {
@@ -71,7 +176,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    applySystemBars(isSystemNightMode())
     KeepAliveJournal.recordPreviousProcessExit(this)
     getSharedPreferences("service_state", Context.MODE_PRIVATE)
       .edit()
@@ -105,6 +210,7 @@ class MainActivity : TauriActivity() {
       appWebView?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(listener)
     }
     keyboardLayoutListener = null
+    AndroidNetworkChanges.observeForeground(this, null)
     engineHeartbeatHandler.removeCallbacks(engineHeartbeatRunnable)
     getSharedPreferences("service_state", Context.MODE_PRIVATE)
       .edit()
@@ -123,6 +229,9 @@ class MainActivity : TauriActivity() {
       .putBoolean("engine_foreground", true)
       .apply()
     UpdateHelper.resumePendingInstall(this)
+    AndroidNetworkChanges.observeForeground(this) {
+      appWebView?.evaluateJavascript("window.__nativeNetworkChanged?.('Android NetworkCallback')", null)
+    }
     if (resumedFromBackground) {
       appWebView?.post {
         appWebView?.evaluateJavascript("window.__showResumeMask?.()", null)
@@ -137,14 +246,57 @@ class MainActivity : TauriActivity() {
       .edit()
       .putBoolean("engine_foreground", false)
       .apply()
+    AndroidNetworkChanges.observeForeground(this, null)
     super.onPause()
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    val isDark = appThemeDarkOverride ?: isSystemNightMode(newConfig)
+    applySystemBars(isDark, null)
+    appWebView?.let { webView ->
+      ViewCompat.requestApplyInsets(webView)
+      ViewCompat.getRootWindowInsets(webView)?.let {
+        pushSafeAreaInsets(webView, it)
+        pushKeyboardState(webView, it)
+      }
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     appWebView = webView
-    val nightMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
-    webView.setBackgroundColor(if (nightMode) android.graphics.Color.rgb(15, 23, 42) else android.graphics.Color.rgb(238, 242, 247))
+    webView.overScrollMode = android.view.View.OVER_SCROLL_NEVER
+    webView.isVerticalScrollBarEnabled = false
+    webView.isHorizontalScrollBarEnabled = false
+    webView.isScrollbarFadingEnabled = true
+    webView.settings.setSupportZoom(false)
+    webView.settings.builtInZoomControls = false
+    webView.settings.displayZoomControls = false
+    webView.isHapticFeedbackEnabled = false
+    webView.setOnLongClickListener { view ->
+      if (!allowWebViewLongPress) {
+        view.isHapticFeedbackEnabled = false
+        true // consume long-press: no text selection ActionMode, no haptic buzz
+      } else {
+        view.isHapticFeedbackEnabled = true
+        false // allow native selection/paste on inputs & explicitly selectable text
+      }
+    }
+    val isDark = appThemeDarkOverride ?: isSystemNightMode()
+    val defaultBg = if (isDark) Color.rgb(15, 23, 42) else Color.rgb(238, 242, 247)
+    webView.setBackgroundColor(defaultBg)
+    applySystemBars(isDark, null)
+    ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+      pushSafeAreaInsets(webView, insets)
+      pushKeyboardState(webView, insets)
+      ViewCompat.onApplyWindowInsets(view, insets)
+    }
+    ViewCompat.getRootWindowInsets(webView)?.let {
+      pushSafeAreaInsets(webView, it)
+      pushKeyboardState(webView, it)
+    }
+    ViewCompat.requestApplyInsets(webView)
     // Log the provider after WebView creation; never initialize it from the
     // background service just to collect diagnostics.
     try {
@@ -160,35 +312,8 @@ class MainActivity : TauriActivity() {
     }
     // Register JavaScript interface so frontend can call Android native methods directly
     webView.addJavascriptInterface(AndroidBridge(this), "AndroidBridge")
-    var lastKeyboardState = ""
     val listener = ViewTreeObserver.OnGlobalLayoutListener {
-      val insets = ViewCompat.getRootWindowInsets(webView)
-      if (insets != null) {
-        val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
-        val frame = android.graphics.Rect()
-        webView.getWindowVisibleDisplayFrame(frame)
-        val position = IntArray(2)
-        webView.getLocationOnScreen(position)
-        // The resized root may already exclude the IME. Use window bounds so
-        // adjustResize does not subtract the keyboard height twice.
-        val windowBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-          windowManager.currentWindowMetrics.bounds.bottom
-        } else {
-          val size = android.graphics.Point()
-          @Suppress("DEPRECATION")
-          windowManager.defaultDisplay.getRealSize(size)
-          size.y
-        }
-        val bottom = if (visible) minOf(frame.bottom,
-          windowBottom - insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
-          else frame.bottom
-        val available = (bottom - position[1]).coerceIn(0, webView.height) / resources.displayMetrics.density
-        val state = "$visible,${available.toInt()}"
-        if (state != lastKeyboardState) {
-          lastKeyboardState = state
-          webView.post { webView.evaluateJavascript("window.__nativeKeyboardChanged?.($state)", null) }
-        }
-      }
+      ViewCompat.getRootWindowInsets(webView)?.let { pushKeyboardState(webView, it) }
     }
     keyboardLayoutListener = listener
     webView.viewTreeObserver.addOnGlobalLayoutListener(listener)
@@ -432,6 +557,11 @@ class MainActivity : TauriActivity() {
    * for any Activity or UI operations.
    */
   inner class AndroidBridge(private val activity: MainActivity) {
+    @JavascriptInterface
+    fun observeNetworkChange() {
+      activity.runOnUiThread { AndroidNetworkChanges.pollForChanges() }
+    }
+
     @JavascriptInterface
     fun takeQuickAction(): String? = synchronized(activity) {
       val action = activity.pendingQuickAction
@@ -715,6 +845,38 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun clearServiceLogs() {
       KeepAliveJournal.clear(activity)
+    }
+
+    @JavascriptInterface
+    fun getSafeAreaInsets(): String {
+      return JSONObject()
+        .put("top", lastInsetTopDp.toDouble())
+        .put("right", lastInsetRightDp.toDouble())
+        .put("bottom", lastInsetBottomDp.toDouble())
+        .put("left", lastInsetLeftDp.toDouble())
+        .toString()
+    }
+
+    @JavascriptInterface
+    fun setLongPressAllowed(allowed: Boolean) {
+      activity.allowWebViewLongPress = allowed
+      activity.runOnUiThread {
+        activity.appWebView?.isHapticFeedbackEnabled = allowed
+      }
+    }
+
+    @JavascriptInterface
+    fun setSystemBarsStyle(isDark: Boolean, bgHex: String) {
+      val parsedColor = try {
+        val trimmed = bgHex.trim()
+        if (trimmed.isNotEmpty()) Color.parseColor(trimmed) else null
+      } catch (_: Exception) {
+        null
+      }
+      activity.appThemeDarkOverride = isDark
+      activity.runOnUiThread {
+        activity.applySystemBars(isDark, parsedColor)
+      }
     }
   }
 }
