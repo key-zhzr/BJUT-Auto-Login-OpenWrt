@@ -1,4 +1,10 @@
+declare module '*?raw' {
+  const content: string;
+  export default content;
+}
+
 interface AndroidBridgeApi {
+  observeNetworkChange?(): void;
   takeQuickAction?(): string | null;
   updateWidgetStatus?(status: string): void;
   setClipboardText(text: string): boolean;
@@ -19,6 +25,9 @@ interface AndroidBridgeApi {
   shareExportFile?(path: string, title: string): boolean;
   openAlipay?(url: string): boolean;
   openWechat?(url: string): boolean;
+  getSafeAreaInsets?(): string;
+  setSystemBarsStyle?(isDark: boolean, bgHex: string): void;
+  setLongPressAllowed?(allowed: boolean): void;
 }
 
 interface NavigatorConnection extends EventTarget {
@@ -40,5 +49,6 @@ interface Window {
   __handleAndroidBack?: () => boolean;
   __nativeKeepAlive?: () => void;
   __nativeKeyboardChanged?: (visible: boolean, availableHeight: number) => void;
+  __nativeSafeAreaInsets?: (top: number, right: number, bottom: number, left: number) => void;
   triggerAutoLogin?: () => void;
 }

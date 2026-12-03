@@ -5,7 +5,6 @@ import { setupDeviceUsage } from './device-usage-view';
 import {defaultUsageRetention,usageStorageEstimate,type UsageRetention} from './device-usage-model';
 import { setupAdvancedDiagnostics } from './advanced-diagnostics';
 import { setupQuickActions } from './quick-actions';
-import { setupNetworkQuality } from './network-quality';
 import {
   getBillingSource,
   getRouterBillingBridge,
@@ -18,10 +17,18 @@ import type { RouterWorkbench } from './router-workbench';
 import { chooseConfigTransfer } from './config-transfer-dialog';
 import { setupScrollLayout } from './scroll-layout';
 import { setupPageHeaders } from './page-headers';
+import { setupBasicModals } from './basic-modals';
 import { setupDisclosureMotion, setVisible, animateResize } from './layout-motion';
+import { setupSwitchDrag } from './switch-drag';
+import { setupOverscrollBounce } from './overscroll-bounce';
+
+let overscrollBounce: { reset: () => void } = { reset: () => {} };
 import { loginBillingWebVpn } from './billing-webvpn';
+import { LOG_LEVELS, logLevelAllows, recognizedLogLevel, type LogLevel } from './log-level';
 import { setupImageCaptchas } from './image-captcha';
 import { NetworkProgressView, type NetworkCheckProgress } from './network-progress-view';
+import './virtual-logs.css';
+import './context-menu.css';
 import { AnimatedVisibility } from './animated-visibility';
 import { setupAndroidKeyboard } from './android-keyboard';
 import { RechargeHours } from './recharge-hours';
@@ -30,13 +37,25 @@ import { NetworkExperience } from './network-experience';
 import { LoginProgressView } from './login-progress-view';
 import { renderNetworkEvents } from './network-events-view';
 import { setupKeyboardNavigation } from './keyboard-navigation';
+import { isLiquidNavAnimating, setLiquidNavStageHandler, setupLiquidNav, syncLiquidNav, whenLiquidNavSettled } from './liquid-nav';
 import {
-  Activity, AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpCircle, BarChart2, Check, CheckCircle, ChevronDown, ChevronUp,
-  ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, ClipboardPaste, Clock, Copy, createIcons, CreditCard, Download, Edit2, ExternalLink, Eye, FileText, GripVertical,
-  Fingerprint, History, Home, LayoutDashboard, Loader, LogIn, Minimize2, Minus, MonitorSmartphone, Pause, Play, Plus, Power, Smartphone,
-  QrCode, ReceiptText, RefreshCw, Search, Settings, ShieldAlert, ShieldCheck, Square, Trash2, User, UserSearch, Users, Wifi,
+  Activity, AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpCircle, BarChart2, Bell, Check, CheckCircle, ChevronDown, ChevronUp,
+  ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, ClipboardPaste, Clock, Copy, CreditCard, Database, Download, Edit2, ExternalLink, Eye, FileText, Filter, GripVertical,
+  Fingerprint, History, Home, Info, LayoutDashboard, Loader, LogIn, MessageSquareWarning, Minimize2, Minus, MonitorSmartphone, MoreVertical, Palette, Pause, Play, Plus, Power, Route, Router, Smartphone,
+  QrCode, ReceiptText, RefreshCw, Scissors, Search, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal, Square, Trash2, User, UserSearch, Users, Wifi,
   WalletCards, WifiOff, X,
 } from 'lucide';
+import { refreshAllThemeIcons, renderThemeIcons } from './winui-icons';
+import {
+  setupHeaderOverflowMenus,
+  setOverflowTriggerActiveDot,
+  type HeaderOverflowMenusController,
+} from './header-overflow-menu';
+import { parseRouterLogLines, VirtualLogsController, type VirtualLogsStateSummary } from './virtual-logs';
+import { setupNativeShellGuard } from './native-shell-guard';
+import { setupDesktopContextMenu } from './context-menu';
+import { syncWinuiFluentTokens } from './winui-fluent-tokens';
+import { syncWindowsBackdrop } from './windows-backdrop';
 import Sortable from 'sortablejs';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -56,9 +75,10 @@ import {
 } from './appearance';
 import { IS_ANDROID, IS_WINDOWS, readTextFromClipboard, writeTextToClipboard } from './platform';
 import { requestNetworkTrustApproval, showNetworkTrustListModal } from './network-trust';
-import { applyConfiguredUiText, UI_TEXT } from './ui-text';
-import { formatBytes, isVersionNewer, renderReleaseNotes, selectUpdateAsset } from './update-utils';
-import { loadGitHubReleases, releaseFromOfficialManifest } from './update-source';
+import { applyConfiguredUiText, formatDashboardTimestamp, formatLocalDateTime, UI_TEXT } from './ui-text';
+import { SETTINGS_COPY } from './ui-copy/settings';
+import { formatBuildTimestamp, formatBytes, isBuildTimestamp, renderReleaseNotes, selectUpdateAsset } from './update-utils';
+import { loadGitHubReleases, officialReleaseManifestUrl, releaseFromOfficialManifest, selectCompatibleUpdate, selectOfficialUpdate } from './update-source';
 import {
   buildWechatPaymentRelayUrl,
   createWechatPaymentRelaySession,
@@ -84,15 +104,47 @@ const networkProgressView = new NetworkProgressView();
 const rechargeHours = new RechargeHours(() => invoke('get_network_time'));
 
 const icons = {
-  Activity, AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpCircle, BarChart2, Check, CheckCircle, ChevronDown, ChevronUp,
-  ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, ClipboardPaste, Clock, Copy, CreditCard, Download, Edit2, ExternalLink, Eye, FileText, GripVertical,
-  Fingerprint, History, Home, LayoutDashboard, Loader, LogIn, Minimize2, Minus, MonitorSmartphone, Pause, Play, Plus, Power, Smartphone,
-  QrCode, ReceiptText, RefreshCw, Search, Settings, ShieldAlert, ShieldCheck, Square, Trash2, User, UserSearch, Users, Wifi,
+  Activity, AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpCircle, BarChart2, Bell, Check, CheckCircle, ChevronDown, ChevronUp,
+  ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, ClipboardPaste, Clock, Copy, CreditCard, Database, Download, Edit2, ExternalLink, Eye, FileText, Filter, GripVertical,
+  Fingerprint, History, Home, Info, LayoutDashboard, Loader, LogIn, MessageSquareWarning, Minimize2, Minus, MonitorSmartphone, MoreVertical, Palette, Pause, Play, Plus, Power, Route, Router, Smartphone,
+  QrCode, ReceiptText, RefreshCw, Scissors, Search, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal, Square, Trash2, User, UserSearch, Users, Wifi,
   WalletCards, WifiOff, X,
 };
 
-function renderIcons(root: Element | Document | DocumentFragment = document) {
-  createIcons({ icons, root });
+function renderIcons(root: ParentNode = document) {
+  renderThemeIcons(root as Element | Document | DocumentFragment, icons);
+}
+
+let lastWinuiEngineActive: boolean | null = null;
+let lastWinuiBackdropKey = '';
+let windowsBackdropReady: Promise<unknown> = Promise.resolve();
+
+function syncWinuiThemeRuntime(): void {
+  const root = document.documentElement;
+  const theme = normalizeAppTheme(root.dataset.theme);
+  const accent = normalizeAccentColor(root.dataset.accent);
+  const colorScheme = root.dataset.colorScheme === 'dark' ? 'dark' : 'light';
+
+  syncWinuiFluentTokens(theme, accent, colorScheme, root);
+
+  const backdropKey = `${theme}:${colorScheme}`;
+  if (backdropKey !== lastWinuiBackdropKey) {
+    lastWinuiBackdropKey = backdropKey;
+    windowsBackdropReady = syncWindowsBackdrop(theme, colorScheme);
+    if (IS_ANDROID) {
+      const barBgHex = theme === 'winui'
+        ? (colorScheme === 'dark' ? '#000000' : '#f3f3f3')
+        : (colorScheme === 'dark' ? '#0f172a' : '#eef2f7');
+      window.AndroidBridge?.setSystemBarsStyle?.(colorScheme === 'dark', barBgHex);
+    }
+  }
+
+  const nextWinuiIcons = theme === 'winui';
+  if (lastWinuiEngineActive !== nextWinuiIcons) {
+    lastWinuiEngineActive = nextWinuiIcons;
+    refreshAllThemeIcons(icons);
+    syncLiquidNav({ animate: false });
+  }
 }
 
 applyAppearance(
@@ -100,6 +152,16 @@ applyAppearance(
   normalizeAccentColor(localStorage.getItem('bjut_accent_color')),
   normalizeAppearanceColorMode(localStorage.getItem('bjut_color_mode')),
 );
+syncWinuiThemeRuntime();
+
+if (typeof MutationObserver !== 'undefined') {
+  new MutationObserver(() => {
+    syncWinuiThemeRuntime();
+  }).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme', 'data-color-scheme', 'data-accent'],
+  });
+}
 
 observeSystemColorScheme(() => {
   if (normalizeAppearanceColorMode(localStorage.getItem('bjut_color_mode')) !== 'system') return;
@@ -108,8 +170,10 @@ observeSystemColorScheme(() => {
     normalizeAccentColor(localStorage.getItem('bjut_accent_color')),
     'system',
   );
+  syncWinuiThemeRuntime();
 });
 
+document.documentElement.classList.toggle('is-android', IS_ANDROID);
 if (IS_ANDROID) {
   document.body.classList.add('is-android');
   setupAndroidKeyboard();
@@ -138,6 +202,82 @@ async function initializeMacosDockPolicy(): Promise<void> {
 
 const macosDockPolicyReady = initializeMacosDockPolicy();
 
+const warmedPageIds = new Set<string>(['dashboard']);
+let androidPrewarmTimer: number | null = null;
+let androidSubpagePrewarmed = false;
+
+function scheduleAndroidPagePrewarm() {
+  if (!IS_ANDROID || window.innerWidth > 768 || androidPrewarmTimer !== null) return;
+  const queue = ['accounts', 'diagnostics', 'settings', 'logs'].filter(id => !warmedPageIds.has(id));
+  if (!queue.length && androidSubpagePrewarmed) return;
+  const logsLoadPromise = queue.includes('logs') ? virtualLogs.prewarm().catch(() => {}) : Promise.resolve();
+  const waitRafs = (count: number, cb: () => void) => {
+    if (count <= 0) {
+      cb();
+      return;
+    }
+    window.requestAnimationFrame(() => waitRafs(count - 1, cb));
+  };
+  const step = async () => {
+    androidPrewarmTimer = null;
+    const mainEl = document.getElementById('main-content');
+    if (!mainEl || document.hidden) return;
+    if (mainEl.classList.contains('is-page-sliding') || isLiquidNavAnimating()) {
+      androidPrewarmTimer = window.setTimeout(() => { void step(); }, 90);
+      return;
+    }
+    const nextId = queue.shift();
+    if (nextId) {
+      const el = document.getElementById(nextId);
+      if (el && !el.classList.contains('active') && !warmedPageIds.has(nextId)) {
+        if (nextId === 'logs') {
+          await logsLoadPromise;
+          const curMain = document.getElementById('main-content');
+          if (!curMain || document.hidden || el.classList.contains('active') || warmedPageIds.has('logs')) return;
+          if (curMain.classList.contains('is-page-sliding') || isLiquidNavAnimating()) {
+            queue.unshift('logs');
+            androidPrewarmTimer = window.setTimeout(() => { void step(); }, 90);
+            return;
+          }
+        }
+        warmedPageIds.add(nextId);
+        el.classList.add('page-prewarm');
+        if (nextId === 'logs') {
+          await virtualLogs.prewarm({ mountRows: true });
+        }
+        void el.offsetHeight;
+        waitRafs(3, () => {
+          el.classList.remove('page-prewarm');
+          if (queue.length || !androidSubpagePrewarmed) {
+            androidPrewarmTimer = window.setTimeout(() => { void step(); }, 16);
+          }
+        });
+        return;
+      }
+      if (queue.length || !androidSubpagePrewarmed) {
+        androidPrewarmTimer = window.setTimeout(() => { void step(); }, 16);
+      }
+      return;
+    }
+    if (!androidSubpagePrewarmed) {
+      androidSubpagePrewarmed = true;
+      const settingsEl = document.getElementById('settings');
+      if (settingsEl && !settingsEl.classList.contains('active')) {
+        const hiddenSubs = Array.from(settingsEl.querySelectorAll<HTMLElement>('.settings-subpage[data-settings-subpage][hidden]'));
+        if (hiddenSubs.length) {
+          settingsEl.classList.add('page-prewarm');
+          hiddenSubs.forEach(panel => { panel.hidden = false; });
+          void settingsEl.offsetHeight;
+          // Restore before yielding so a new selection owns the active subpage's visibility.
+          hiddenSubs.forEach(panel => { panel.hidden = true; });
+          settingsEl.classList.remove('page-prewarm');
+        }
+      }
+    }
+  };
+  androidPrewarmTimer = window.setTimeout(() => { void step(); }, 24);
+}
+
 function setLoadingMaskVisible(visible: boolean, text = '正在启动 BJUT-AL…') {
   const mask = document.getElementById('app-loading-mask');
   const label = document.getElementById('app-loading-text');
@@ -145,6 +285,14 @@ function setLoadingMaskVisible(visible: boolean, text = '正在启动 BJUT-AL…
   if (label) label.textContent = text;
   mask.classList.toggle('is-visible', visible);
   mask.setAttribute('aria-hidden', visible ? 'false' : 'true');
+  if (!visible) {
+    window.requestAnimationFrame(() => {
+      syncLiquidNav({ animate: false });
+      const mainEl = document.getElementById('main-content');
+      if (mainEl) measureNormalMainBox(mainEl);
+    });
+    scheduleAndroidPagePrewarm();
+  }
 }
 
 const RESUME_MASK_MIN_HIDDEN_MS = 5000;
@@ -204,7 +352,7 @@ function concealTransientWebviewPasswords() {
 
 async function revealAppWindow() {
   if (appWindowRevealed) return;
-  await macosDockPolicyReady;
+  await Promise.all([macosDockPolicyReady, windowsBackdropReady]);
   if (window.__TAURI__) {
     try {
       await invoke('frontend_ready');
@@ -231,7 +379,7 @@ let documentWasHidden = document.hidden;
 const updateWindowAppearanceState = () => {
   document.body.classList.toggle(
     'window-inactive',
-    document.hidden || !document.hasFocus(),
+    IS_ANDROID ? document.hidden : (document.hidden || !document.hasFocus()),
   );
 };
 document.addEventListener('visibilitychange', () => {
@@ -266,14 +414,32 @@ if (navigator.userAgent.includes('Mac OS X')) {
   }
 }
 
+const syncWindowMaximizeGlyph = async () => {
+  if (!window.__TAURI__) return;
+  try {
+    const maximized = await getCurrentWindow().isMaximized();
+    document.body.classList.toggle('is-window-maximized', maximized);
+  } catch {
+    document.body.classList.remove('is-window-maximized');
+  }
+};
 document.getElementById('titlebar-minimize')?.addEventListener('click', () => {
   try { getCurrentWindow().minimize(); } catch(err) {}
 });
 document.getElementById('titlebar-maximize')?.addEventListener('click', async () => {
   try {
     await getCurrentWindow().toggleMaximize();
+    await syncWindowMaximizeGlyph();
   } catch(err) {}
 });
+window.addEventListener('resize', () => {
+  void syncWindowMaximizeGlyph();
+  invalidateMainBoxAndStage();
+}, { passive: true });
+window.addEventListener('bjut-safe-area-change', () => {
+  invalidateMainBoxAndStage();
+}, { passive: true });
+void syncWindowMaximizeGlyph();
 document.getElementById('titlebar-close')?.addEventListener('click', () => {
   try { getCurrentWindow().close(); } catch(err) {}
 });
@@ -352,7 +518,7 @@ function scheduleCurrentCampusAccountDiscovery() {
 
 let discoveredCampusAccount: DiscoveredCampusAccount | null = null;
 
-function syncDiscoveredAccountCard() {
+function syncDiscoveredAccountCard(autoAnchor = true) {
   const card = document.getElementById('discovered-account-card')!;
   const description = document.getElementById('discovered-account-description')!;
   const acceptButton = document.getElementById('btn-discovered-account-accept') as HTMLButtonElement;
@@ -361,7 +527,7 @@ function syncDiscoveredAccountCard() {
     ? accountsCache.some(account => account.user === candidate.user)
     : true;
   if (!candidate?.user || alreadyKnown) {
-    setVisible(card, false);
+    setVisible(card, false, { autoAnchor });
     if (alreadyKnown) discoveredCampusAccount = null;
     return;
   }
@@ -374,7 +540,7 @@ function syncDiscoveredAccountCard() {
     : UI_TEXT.accountDiscovery.importAction;
   document.getElementById('btn-discovered-account-dismiss')!.textContent =
     UI_TEXT.accountDiscovery.dismissAction;
-  setVisible(card, true);
+  setVisible(card, true, { autoAnchor });
   renderIcons(card);
 }
 
@@ -455,7 +621,7 @@ async function dismissDiscoveredCampusAccount() {
       .catch(() => undefined);
   }
   discoveredCampusAccount = null;
-  syncDiscoveredAccountCard();
+  syncDiscoveredAccountCard(false);
 }
 
 interface PermissionHealthItem {
@@ -573,6 +739,8 @@ async function showUpdateDialog(
   options: {
     reinstall?: boolean;
     installAvailable?: boolean;
+    sameVersion?: boolean;
+    buildTimestamp?: number;
   } = {},
 ): Promise<'install' | 'browser' | null> {
   const modal = document.getElementById('update-modal');
@@ -590,15 +758,46 @@ async function showUpdateDialog(
 
   const reinstall = options.reinstall === true;
   const installAvailable = options.installAvailable !== false;
-  document.getElementById('update-modal-title')!.textContent = reinstall
-    ? `重新安装 ${release.tag_name}`
-    : `发现新版本 ${release.tag_name}`;
-  const signedInstallerHint = installAvailable && target.platform !== 'android'
-    ? ' · 应用内安装将使用签名更新包'
-    : '';
+  const title = reinstall ? '重新安装' : options.sameVersion ? '发现同版本新构建' : '发现新版本';
+  document.getElementById('update-modal-title')!.textContent = `${title} ${release.tag_name}`;
   const meta = document.getElementById('update-modal-meta')!;
-  const showSize = (size: string) => { meta.textContent = `当前 v${target.currentVersion} · ${target.platform}/${target.arch} · 完整安装包 ${asset.name} · ${size}${signedInstallerHint}`; };
-  showSize(asset.size > 0 ? formatBytes(asset.size) : '正在读取大小…');
+  meta.replaceChildren();
+  const chips = document.createElement('div');
+  chips.className = 'update-meta-chips';
+  const addChip = (text: string, extraClass = '') => {
+    const chip = document.createElement('span');
+    chip.className = extraClass ? `update-meta-chip ${extraClass}` : 'update-meta-chip';
+    chip.textContent = text;
+    chips.append(chip);
+    return chip;
+  };
+  addChip(`当前 v${target.currentVersion}`);
+  addChip(`${target.platform}/${target.arch}`);
+  const sizeChip = addChip(asset.size > 0 ? formatBytes(asset.size) : '正在读取大小…', 'update-meta-size');
+  if (installAvailable && target.platform !== 'android') {
+    addChip('签名更新包', 'is-accent');
+  }
+  const specs = document.createElement('div');
+  specs.className = 'update-meta-specs';
+  const addSpec = (labelText: string, valueText: string, options: { wide?: boolean; mono?: boolean } = {}) => {
+    const cell = document.createElement('div');
+    cell.className = options.wide ? 'update-meta-spec is-wide' : 'update-meta-spec';
+    const label = document.createElement('span');
+    label.textContent = labelText;
+    const value = document.createElement(options.mono ? 'code' : 'strong');
+    value.textContent = valueText;
+    cell.append(label, value);
+    specs.append(cell);
+  };
+  addSpec('完整安装包', asset.name, { wide: true, mono: true });
+  if (isBuildTimestamp(target.currentBuildTimestamp)) {
+    addSpec('当前编译时间', formatBuildTimestamp(target.currentBuildTimestamp));
+  }
+  if (isBuildTimestamp(options.buildTimestamp)) {
+    addSpec('更新包编译时间', formatBuildTimestamp(options.buildTimestamp));
+  }
+  meta.append(chips, specs);
+  const showSize = (size: string) => { sizeChip.textContent = size; };
   notes.innerHTML = await renderReleaseNotes(release.body || '');
   notes.querySelectorAll<HTMLAnchorElement>('a[href]').forEach(anchor => {
     anchor.addEventListener('click', event => {
@@ -741,6 +940,7 @@ function saveUsageAlertSetting(enabled: boolean) {
   settingUsageAlerts.checked = enabled;
   settingAndroidNotifyUsageAlerts.checked = enabled;
   saveAndroidNotificationSetting('bjut_usage_alerts', String(enabled));
+  syncSettingsOverviewSummaries();
 }
 
 function configBackupUiPreferences(): Record<string, string | null> {
@@ -800,12 +1000,13 @@ function syncConfigToRust(): Promise<void> {
     prefer_remaining_flow:localStorage.getItem('bjut_prefer_remaining_flow')==='true',
     accounts: getAccounts().map(account => ({ ...account })),
     preferred_interface: localStorage.getItem('bjut_preferred_interface') || '',
+    auth_stack: localStorage.getItem('bjut_auth_stack') || 'auto',
     adaptive_network_checks: localStorage.getItem('bjut_adaptive_network_checks') !== 'false',
     auto_login: localStorage.getItem('bjut_auto_login') === 'true',
     check_interval: parseInt(localStorage.getItem('bjut_check_interval') || '15', 10),
     check_interval_bg: parseInt(localStorage.getItem('bjut_check_interval_bg') || '60', 10),
     wifi_change_detect: localStorage.getItem('bjut_wifi_change_detect') !== 'false',
-    log_level: localStorage.getItem('bjut_log_level') || 'info',
+    log_level: recognizedLogLevel(localStorage.getItem('bjut_log_level')) ?? 'info',
     theme: normalizeAppTheme(localStorage.getItem('bjut_theme')),
     accent_color: normalizeAccentColor(localStorage.getItem('bjut_accent_color')),
     color_mode: normalizeAppearanceColorMode(localStorage.getItem('bjut_color_mode')),
@@ -916,6 +1117,7 @@ async function loadConfigFromRust(): Promise<boolean> {
       isDisabled: account.isDisabled === true,
     }));
     localStorage.setItem('bjut_preferred_interface', config.preferred_interface || '');
+    localStorage.setItem('bjut_auth_stack', config.auth_stack || 'auto');
     localStorage.setItem('bjut_adaptive_network_checks', String(config.adaptive_network_checks !== false));
     (document.getElementById('setting-adaptive-network') as HTMLInputElement).checked = config.adaptive_network_checks !== false;
     localStorage.setItem('bjut_auto_login', config.auto_login.toString());
@@ -979,7 +1181,8 @@ async function loadConfigFromRust(): Promise<boolean> {
     settingColorMode.value = loadedColorMode;
     const settingMacosDock = document.getElementById('setting-macos-dock') as HTMLInputElement | null;
     if (settingMacosDock) settingMacosDock.checked = loadedMacosDockVisible;
-    settingLogLevel.value = config.log_level;
+    settingLogLevel.value = recognizedLogLevel(config.log_level) ?? 'info';
+    settingAuthStack.value = localStorage.getItem('bjut_auth_stack') || 'auto';
     settingVpnCompatibility.value = localStorage.getItem('bjut_vpn_compatibility') || 'high';
     scheduleVpnMaximumRollback();
     settingUsageAlerts.checked = config.usage_alerts !== false;
@@ -992,6 +1195,7 @@ async function loadConfigFromRust(): Promise<boolean> {
     settingAndroidNotifyBackgroundErrors.checked = config.android_notify_background_errors !== false;
     renderAndroidNotificationModeDescription();
     renderNetworkProfiles();
+    syncSettingsOverviewSummaries();
     
     const settingCheckIntervalBg = document.getElementById('setting-check-interval-bg') as HTMLInputElement;
     if (settingCheckIntervalBg) {
@@ -1053,8 +1257,21 @@ async function loadConfigFromRust(): Promise<boolean> {
   }
 }
 
+let lastDashboardTimestampRaw: string | null = null;
+
+function refreshDashboardTimestampDisplay() {
+  if (!lastDashboardTimestampRaw) return;
+  const updateTimestamp = document.getElementById('update-timestamp');
+  if (!updateTimestamp) return;
+  const formatted = formatDashboardTimestamp(lastDashboardTimestampRaw);
+  if (updateTimestamp.textContent !== formatted) {
+    updateTimestamp.textContent = formatted;
+  }
+}
+
 function applyNetworkStatePayload(data: NetworkStatePayload) {
   networkExperience.renderState(data);
+  routerWorkbench?.onNetworkState(data);
   if (!document.hidden) void refreshNetworkAdapters().catch(error => console.error('读取网卡失败', error));
   const networkChanged = Boolean(data.ip && lastKnownIp && data.ip !== lastKnownIp);
   if (networkChanged && portalUserInfoCache) {
@@ -1073,7 +1290,7 @@ function applyNetworkStatePayload(data: NetworkStatePayload) {
   currentLoginType = loginType;
   updateNetworkStatus(state, loginType, data.loginMessage);
   if (data.systemOnline && state !== NetworkState.Online && state !== NetworkState.Checking) {
-    networkDetail.textContent += '；系统路径可以上网，认证网卡需要单独核对';
+    networkDetail.textContent += '；当前经其他网络上网，所选校园网卡仍需核对认证';
   }
   isChecking = false;
   if (state !== NetworkState.Checking) {
@@ -1098,7 +1315,9 @@ function applyNetworkStatePayload(data: NetworkStatePayload) {
 
   const updateTimestamp = document.getElementById('update-timestamp');
   if (updateTimestamp) {
-    updateTimestamp.textContent = data.timestamp || new Date().toLocaleString();
+    const rawTimestamp = data.timestamp || formatLocalDateTime();
+    lastDashboardTimestampRaw = rawTimestamp === '--' ? null : rawTimestamp;
+    updateTimestamp.textContent = formatDashboardTimestamp(rawTimestamp);
   }
 }
 
@@ -1115,24 +1334,59 @@ async function initializeRustEvents() {
     }
   };
 
+  let pendingCountdownPayload: CountdownPayload | null = null;
+  let countdownFlushScheduled = false;
+  const applyCountdownPayload = (data: CountdownPayload) => {
+    refreshDashboardTimestampDisplay();
+    const countdownText = document.getElementById('countdown-text');
+    if (!countdownText) return;
+    if (data.status === 'checking') {
+      countdownText.textContent = '检测中...';
+      isChecking = true;
+    } else if (data.status === 'suspended') {
+      countdownText.textContent = '已休眠';
+      isChecking = false;
+    } else if (data.status === 'ticking') {
+      countdownText.textContent = data.seconds.toString();
+      isChecking = false;
+    }
+  };
+  const scheduleCountdownFlush = () => {
+    if (countdownFlushScheduled) return;
+    countdownFlushScheduled = true;
+    const tryFlush = () => {
+      const mainEl = document.getElementById('main-content');
+      if (mainEl?.classList.contains('is-page-sliding') || mainEl?.classList.contains('is-nav-settling')) {
+        window.setTimeout(tryFlush, 90);
+        return;
+      }
+      countdownFlushScheduled = false;
+      const latest = pendingCountdownPayload;
+      pendingCountdownPayload = null;
+      if (latest) applyCountdownPayload(latest);
+    };
+    whenLiquidNavSettled(tryFlush);
+  };
+
   // Register every channel independently. One unavailable event must not stop
   // network, countdown, log, or account events from being wired up.
   await Promise.all([
     settle('图片验证码', setupImageCaptchas()),
     settle('倒计时事件', listen<CountdownPayload>('countdown-tick', event => {
       const data = event.payload;
-      const countdownText = document.getElementById('countdown-text');
-      if (!countdownText) return;
-      if (data.status === 'checking') {
-        countdownText.textContent = '检测中...';
-        isChecking = true;
-      } else if (data.status === 'suspended') {
-        countdownText.textContent = '已休眠';
-        isChecking = false;
-      } else if (data.status === 'ticking') {
-        countdownText.textContent = data.seconds.toString();
-        isChecking = false;
+      const mainEl = document.getElementById('main-content');
+      if (
+        IS_ANDROID
+        && (mainEl?.classList.contains('is-page-sliding')
+          || mainEl?.classList.contains('is-nav-settling')
+          || isLiquidNavAnimating())
+      ) {
+        pendingCountdownPayload = data;
+        scheduleCountdownFlush();
+        return;
       }
+      pendingCountdownPayload = null;
+      applyCountdownPayload(data);
     })),
     settle('网络状态事件', listen<NetworkStatePayload>('network-state-change', event => {
       applyNetworkStatePayload(event.payload);
@@ -1147,7 +1401,7 @@ async function initializeRustEvents() {
     settle('登录阶段事件', listen<LoginProgress>('login-progress', event => loginProgressView.render(event.payload))),
     settle('检测调度事件', listen<NetworkSchedule>('network-schedule', event => networkExperience.renderSchedule(event.payload))),
     settle('网络诊断逐项结果', listen<{runId: string; step: DiagnosticStep}>('network-diagnostic-step', event => {
-      if (diagnosticRunActive && event.payload.runId === diagnosticRunId) renderDiagnosticStep(event.payload.step);
+      if (diagnosticRunActive && event.payload.runId === diagnosticRunId) renderDiagnosticStep(event.payload.step, undefined, true, renderIcons);
     })),
     settle('网络诊断进度事件', listen<DiagnosticProgress>('network-diagnostic-progress', event => {
       if (!diagnosticRunActive || event.payload.runId !== diagnosticRunId) return;
@@ -1155,7 +1409,7 @@ async function initializeRustEvents() {
     })),
     settle('运行日志事件', listen<AppLogEntry>('log-event', event => {
       const data = event.payload;
-      renderLogEntry(data.module, data.message, data.type, data.time);
+      virtualLogs.append({ time: data.time, module: data.module, message: data.message, type: data.type });
     })),
     settle('更新进度事件', listen<UpdateProgress>('update-progress', event => {
       updateUpdateProgress(event.payload);
@@ -1225,16 +1479,6 @@ async function initializeRustEvents() {
   // from one another. A damaged log store, for example, cannot suppress the
   // live network event channel.
   await Promise.all([
-    settle('初始运行日志', invoke<AppLogEntry[]>('get_logs').then(initialLogs => {
-      logEntriesCache = initialLogs.map(entry => ({
-        time: entry.time,
-        module: entry.module,
-        message: entry.message,
-        type: entry.type,
-      }));
-      logsDirty = true;
-      logFilterCount.textContent = `${logEntriesCache.length} 条`;
-    })),
     settle('初始检测过程', invoke<NetworkCheckProgress | null>('get_network_check_progress').then(progress => { if (progress) networkProgressView.render(progress); })),
     settle('初始网络事件', invoke<NetworkEvent[]>('get_network_events').then(renderNetworkEvents)),
     settle('初始网卡', refreshNetworkAdapters()),
@@ -1281,127 +1525,55 @@ async function listenToRustEvents() {
 }
 
 function getLogsScroller(): HTMLElement | null {
-  const container = logsContent.parentElement;
-  if (container && getComputedStyle(container).overflowY !== 'visible') return container;
-  return document.querySelector<HTMLElement>('main');
+  return logsContent.closest<HTMLElement>('.logs-container') ?? logsContent.parentElement;
 }
 
-const ANDROID_LOG_RENDER_BATCH = 360;
-let renderedLogLimit = IS_ANDROID ? ANDROID_LOG_RENDER_BATCH : Number.MAX_SAFE_INTEGER;
-let logRenderFrame: number | null = null;
-let logFilterSignature = '';
-let logHistoryLoadPending = false;
+let headerMenus: HeaderOverflowMenusController | null = null;
+let shellToastTimer: number | null = null;
 
-function logsAreAtBottom(scroller: HTMLElement | null): boolean {
-  return !scroller || scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 80;
+function showShellToast(message: string) {
+  let toast = document.getElementById('app-shell-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'app-shell-toast';
+    toast.className = 'app-shell-toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.classList.add('is-visible');
+  if (shellToastTimer !== null) {
+    window.clearTimeout(shellToastTimer);
+  }
+  shellToastTimer = window.setTimeout(() => {
+    toast?.classList.remove('is-visible');
+    shellToastTimer = null;
+  }, 2200);
 }
 
-function scheduleFilteredLogsRender() {
-  if (logRenderFrame !== null) return;
-  logRenderFrame = requestAnimationFrame(() => {
-    logRenderFrame = null;
-    renderFilteredLogs();
-  });
-}
+const virtualLogs = new VirtualLogsController({
+});
 
-function renderLogEntry(module: string, message: string, type: 'info' | 'error' | 'success' | 'debug' = 'info', time?: string) {
-  const currentLevel = localStorage.getItem('bjut_log_level') || 'info';
-  if (currentLevel === 'error' && type !== 'error') {
-    return;
-  }
-  if (currentLevel === 'info' && type === 'debug') {
-    return;
-  }
-
-  logEntriesCache.push({ time: time || new Date().toLocaleString(), module, message, type });
-  if (logEntriesCache.length > 5000) logEntriesCache.splice(0, logEntriesCache.length - 5000);
-  logsDirty = true;
-  if (logsContent.closest('.page')?.classList.contains('active')) {
-    const scroller = getLogsScroller();
-    if (logsAreAtBottom(scroller)) scheduleFilteredLogsRender();
-  } else {
-    logFilterCount.textContent = `${logEntriesCache.length} 条`;
-  }
-}
-
-function renderFilteredLogs(options: { resetWindow?: boolean; preserveScrollAnchor?: boolean } = {}) {
-  const logsPageActive = logsContent.closest('.page')?.classList.contains('active') ?? false;
-  const scroller = getLogsScroller();
-  const wasAtBottom = logsAreAtBottom(scroller);
-  const previousScrollHeight = scroller?.scrollHeight ?? 0;
-  const previousScrollTop = scroller?.scrollTop ?? 0;
-  const query = logSearch?.value.trim().toLocaleLowerCase() || '';
-  const level = logLevelFilter?.value || 'all';
-  let lastSessionStart = -1;
-  for (let index = logEntriesCache.length - 1; index >= 0; index -= 1) {
-    if (logEntriesCache[index].message.includes('=== SESSION START ===')) {
-      lastSessionStart = index;
-      break;
-    }
-  }
-  const sessionStart = logSessionFilter?.value === 'current' && lastSessionStart >= 0 ? lastSessionStart : 0;
-  const visible = logEntriesCache.slice(sessionStart).filter(entry => {
-    if (level !== 'all' && entry.type !== level) return false;
-    if (!query) return true;
-    return `${entry.time} ${entry.module} ${entry.message}`.toLocaleLowerCase().includes(query);
+function syncLogHeaderIndicators(summary: VirtualLogsStateSummary = virtualLogs.getStateSummary()) {
+  headerMenus?.setLogFilterValues({
+    session: summary.activeSession,
+    level: summary.activeLevel,
+    activeModule: summary.activeModule,
   });
-  const nextFilterSignature = `${logSessionFilter?.value || 'all'}\u0000${level}\u0000${query}`;
-  if (options.resetWindow || nextFilterSignature !== logFilterSignature) {
-    renderedLogLimit = IS_ANDROID ? ANDROID_LOG_RENDER_BATCH : Number.MAX_SAFE_INTEGER;
-    logFilterSignature = nextFilterSignature;
-  }
-  const renderStart = IS_ANDROID ? Math.max(0, visible.length - renderedLogLimit) : 0;
-  const rendered = visible.slice(renderStart);
-  const fragment = document.createDocumentFragment();
-  if (renderStart > 0) {
-    const sentinel = document.createElement('div');
-    sentinel.className = 'log-history-sentinel';
-    sentinel.dataset.remaining = String(renderStart);
-    sentinel.textContent = `继续上滑加载更早的 ${renderStart} 条日志`;
-    fragment.appendChild(sentinel);
-  }
-  rendered.forEach(item => {
-    const entry = document.createElement('div');
-    entry.className = item.message.includes('=== SESSION START ===') ? 'log-entry log-session-divider' : 'log-entry';
-    const timeElement = document.createElement('span');
-    timeElement.className = 'log-time';
-    timeElement.textContent = `[${item.time}]`;
-    const messageElement = document.createElement('span');
-    messageElement.className = `log-${item.type}`;
-    messageElement.textContent = `[${item.module}] ${item.message.replace('=== SESSION START ===', '启动会话')}`;
-    entry.append(timeElement, messageElement);
-    fragment.appendChild(entry);
+  headerMenus?.syncLogHeaderState({
+    query: summary.activeQuery,
+    session: summary.activeSession,
+    level: summary.activeLevel,
+    activeModule: summary.activeModule,
   });
-  logsContent.replaceChildren(fragment);
-  if (logFilterCount) {
-    logFilterCount.textContent = renderStart > 0
-      ? `${rendered.length} / ${visible.length} 条`
-      : `${visible.length} / ${logEntriesCache.length} 条`;
+  setOverflowTriggerActiveDot('btn-logs-more', summary.hasActiveFilter);
+  const searchToggle = document.getElementById('btn-toggle-log-search');
+  if (searchToggle) {
+    const searchActive = summary.hasActiveSearch || Boolean(summary.activeModule);
+    searchToggle.classList.toggle('is-active', Boolean(headerMenus?.isLogSearchOpen()) || searchActive);
+    setOverflowTriggerActiveDot(searchToggle, !headerMenus?.isLogSearchOpen() && searchActive);
   }
-  logsDirty = false;
-  requestAnimationFrame(() => {
-    if (!logsPageActive || !scroller) return;
-    if (options.preserveScrollAnchor) {
-      scroller.scrollTop = scroller.scrollHeight - previousScrollHeight + previousScrollTop;
-    } else if (wasAtBottom) {
-      scroller.scrollTop = scroller.scrollHeight;
-    }
-  });
-}
-
-function loadOlderLogsNearTop() {
-  if (!IS_ANDROID || logHistoryLoadPending) return;
-  const scroller = getLogsScroller();
-  const sentinel = logsContent.querySelector<HTMLElement>('.log-history-sentinel');
-  if (!scroller || !sentinel || scroller.scrollTop > 56) return;
-  const remaining = Number(sentinel.dataset.remaining || 0);
-  if (remaining <= 0) return;
-  logHistoryLoadPending = true;
-  requestAnimationFrame(() => {
-    renderedLogLimit += Math.min(ANDROID_LOG_RENDER_BATCH, remaining);
-    renderFilteredLogs({ preserveScrollAnchor: true });
-    logHistoryLoadPending = false;
-  });
 }
 
 function customAlert(text: string, title = '提示'): Promise<void> {
@@ -1518,7 +1690,23 @@ enum LoginType {
 // UI Elements
 const navItems = document.querySelectorAll('.nav-item');
 const navPageLinks = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-nav-page-target]'));
-const pages = document.querySelectorAll('.page');
+const pages = document.querySelectorAll<HTMLElement>('.page');
+if (IS_ANDROID) {
+  pages.forEach(page => {
+    if (page.classList.contains('active')) {
+      page.removeAttribute('aria-hidden');
+    } else {
+      page.setAttribute('aria-hidden', 'true');
+    }
+  });
+  document.getElementById('main-content')?.addEventListener('focusin', event => {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const page = target?.closest<HTMLElement>('.page');
+    if (page && !page.classList.contains('active')) {
+      target?.blur();
+    }
+  }, true);
+}
 const networkStatus = document.getElementById('network-status')!;
 const networkDetail = document.getElementById('network-detail')!;
 const networkIcon = document.getElementById('network-icon')!;
@@ -1535,7 +1723,7 @@ const btnRefreshBillingCenter = document.getElementById('btn-refresh-billing-cen
 const billingRefreshLabel = document.getElementById('billing-refresh-label')!;
 const btnToggleBillingMauth = document.getElementById('btn-toggle-billing-mauth') as HTMLButtonElement;
 const billingCenterMessage = document.getElementById('billing-center-message')!;
-const billingCenterSubtitle = document.getElementById('billing-center-subtitle')!;
+const billingCenterSubtitle = document.getElementById('billing-center-subtitle');
 const billingCenterAccount = document.getElementById('billing-center-account')!;
 const billingCenterBalance = document.getElementById('billing-center-balance')!;
 const billingCenterFlow = document.getElementById('billing-center-flow')!;
@@ -1679,7 +1867,13 @@ const networkExperience = new NetworkExperience(async id => {
   await operation;
 }, async () => {
   await refreshNetworkAdapters();
-  await invoke('trigger_manual_check');
+  networkProgressView.markManualTrigger();
+  try {
+    await invoke('trigger_manual_check');
+  } catch (error) {
+    networkProgressView.clearManualTrigger();
+    throw error;
+  }
 });
 const loginProgressView = new LoginProgressView(async operationId => {
   await invoke('cancel_manual_login', { operationId });
@@ -1730,9 +1924,9 @@ let overrideAccountSelect: CustomSelect;
 let overrideMethodSelect: CustomSelect;
 let settingUpdateChannel: CustomSelect;
 let settingVpnCompatibility: CustomSelect;
+let settingAuthStack: CustomSelect;
 let settingAndroidNotificationMode: CustomSelect;
-let logSessionFilter: CustomSelect;
-let logLevelFilter: CustomSelect;
+let routerLogsAvailable = false;
 let networkProfileProtocolSelect: CustomSelect;
 let networkProfileAccountSelect: CustomSelect;
 let billingAccountSelect: CustomSelect;
@@ -1770,7 +1964,6 @@ let billingCenterLoading = false;
 let billingViewGeneration = 0;
 let selectedBillingPackageId = '';
 let effectiveNextBillingPackageId = '';
-let effectiveNextBillingPackageName = '';
 let hasDistinctBillingPackageReservation = false;
 let billingAccountFollowsDefault = true;
 let rechargePayerFollowsBilling = true;
@@ -1815,9 +2008,7 @@ let isChecking = false;
 let accountHealthCache = new Map<string, AccountHealth>();
 let lastDiagnosticReport: DiagnosticReport | null = null;
 let networkProfilesCache: NetworkProfile[] = [];
-let logEntriesCache: AppLogEntry[] = [];
 let routerWorkbench: RouterWorkbench | undefined;
-let logsDirty = true;
 let networkEventDebounce: number | null = null;
 let userInfoRequestId = 0;
 let userInfoLoading = false;
@@ -1907,10 +2098,10 @@ async function init() {
   settingColorMode = new CustomSelect('setting-color-mode');
   settingUpdateChannel = new CustomSelect('setting-update-channel');
   settingLogLevel = new CustomSelect('setting-log-level');
+  settingLogLevel.setOptions([...LOG_LEVELS]);
   settingVpnCompatibility = new CustomSelect('setting-vpn-compatibility');
+  settingAuthStack = new CustomSelect('setting-auth-stack');
   settingAndroidNotificationMode = new CustomSelect('setting-android-notification-mode');
-  logSessionFilter = new CustomSelect('log-session-filter');
-  logLevelFilter = new CustomSelect('log-level-filter');
   networkProfileProtocolSelect = new CustomSelect('network-profile-protocol');
   networkProfileAccountSelect = new CustomSelect('network-profile-account');
   billingAccountSelect = new CustomSelect('billing-account-select');
@@ -2011,6 +2202,143 @@ async function init() {
   syncStandaloneBillingSecurity();
 
   renderIcons();
+  headerMenus = setupHeaderOverflowMenus({
+    renderIcons,
+    onLogSearchToggle: open => {
+      if (open) {
+        virtualLogs.setActive(true);
+      }
+      syncLogHeaderIndicators(virtualLogs.getStateSummary());
+    },
+    onLogSessionChange: session => {
+      virtualLogs.setSession(session);
+    },
+    onLogLevelChange: level => {
+      virtualLogs.setLevel(level);
+    },
+  });
+  virtualLogs.setup({
+    logsContent,
+    scroller: getLogsScroller(),
+    scrollButton: btnScrollLogs,
+    scrubberTrack: document.getElementById('logs-scrubber-track'),
+    scrubberThumb: document.getElementById('logs-scrubber-thumb'),
+    scrubberTooltip: document.getElementById('logs-scrubber-tooltip'),
+    searchInput: logSearch,
+    filterCountElement: logFilterCount,
+    loadHistory: () => (window.__TAURI__ ? invoke<AppLogEntry[]>('get_logs') : Promise.resolve([])),
+    onStateChange: summary => {
+      syncLogHeaderIndicators(summary);
+    },
+    onModuleFilter: moduleName => {
+      headerMenus?.setLogSearchOpen(Boolean(moduleName), false);
+    },
+    onSourceChange: source => {
+      headerMenus?.setLogSourceMode(source, routerLogsAvailable);
+    },
+    isAnimationBusy: isLiquidNavAnimating,
+    whenAnimationIdle: whenLiquidNavSettled,
+  });
+  document.getElementById('btn-clear-log-module')?.addEventListener('click', () => {
+    const activeMod = virtualLogs.getStateSummary().activeModule;
+    if (activeMod && logSearch.value.trim() === activeMod) {
+      logSearch.value = '';
+    }
+    virtualLogs.filterByModule('');
+    headerMenus?.syncLogHeaderState();
+  });
+  document.getElementById('btn-logs-source-toggle')?.addEventListener('click', () => {
+    if (!routerLogsAvailable) return;
+    const next = virtualLogs.getSourceMode() === 'router' ? 'local' : 'router';
+    virtualLogs.setSourceMode(next);
+    headerMenus?.setLogSourceMode(next, routerLogsAvailable);
+    if (next === 'router') {
+      void routerWorkbench?.refreshLogs();
+    }
+  });
+  syncLogHeaderIndicators(virtualLogs.getStateSummary());
+  setupNativeShellGuard({
+    onFindShortcut: () => {
+      const logsPage = document.getElementById('logs');
+      if (!logsPage?.classList.contains('active')) {
+        return false;
+      }
+      headerMenus?.setLogSearchOpen(true, true);
+      return true;
+    },
+  });
+  setupDesktopContextMenu({
+    getActivePage: () => document.querySelector('#main-content > .page.active')?.id || 'dashboard',
+    triggerNetworkCheck: () => {
+      document.getElementById('btn-manual-update')?.click();
+    },
+    openPage: pageId => activatePage(pageId),
+    openLogs: () => activatePage('logs'),
+    exportLogs: () => btnExportLogs.click(),
+    openSearchLogs: () => {
+      activatePage('logs');
+      headerMenus?.setLogSearchOpen(true, true);
+    },
+    runDiagnostics: () => {
+      activatePage('diagnostics');
+      void runDiagnostics();
+    },
+    copyDiagnosticReport: () => btnCopyDiagnostics.click(),
+    hasDiagnosticReport: () => Boolean(lastDiagnosticReport),
+    openBillingCenter: () => {
+      activatePage('billing-center', 'dashboard');
+      if (!billingCenterData) void refreshBillingCenterData();
+    },
+    openAddAccount: () => {
+      activatePage('accounts');
+      resetSensitivePasswordInput(addAccPassword);
+      addModal.classList.remove('hidden');
+    },
+    runPrimaryPageAction: pageId => {
+      if (pageId === 'dashboard') {
+        document.getElementById('btn-manual-update')?.click();
+        return;
+      }
+      if (pageId === 'billing-center') {
+        btnRefreshBillingCenter.click();
+        return;
+      }
+      if (pageId === 'accounts') {
+        btnShowAdd.click();
+        return;
+      }
+      if (pageId === 'diagnostics') {
+        btnRunDiagnostics.click();
+        return;
+      }
+      if (pageId === 'logs') {
+        btnExportLogs.click();
+        return;
+      }
+      if (pageId === 'settings') {
+        document.getElementById('btn-check-update')?.click();
+      }
+    },
+    getLogEntryByIndex: index => virtualLogs.getEntryByIndex(index),
+    filterLogsByModule: moduleName => {
+      activatePage('logs');
+      headerMenus?.setLogSearchOpen(true, false);
+      virtualLogs.filterByModule(moduleName);
+    },
+    copyAllFilteredLogs: async () => {
+      await virtualLogs.ensureLoaded();
+      const text = virtualLogs.formatFilteredLogsText();
+      if (!text.trim()) {
+        showShellToast('当前没有可复制的日志');
+        return;
+      }
+      await writeTextToClipboard(text);
+      showShellToast('已复制全部筛选日志');
+    },
+    writeClipboard: writeTextToClipboard,
+    readClipboard: async () => (await readTextFromClipboard()) ?? '',
+    notify: message => showShellToast(message),
+  });
   settingAutoLogin.checked = autoLoginEnabled;
   settingWifiChangeDetect.checked = wifiChangeDetectEnabled;
   settingCheckInterval.value = checkInterval.toString();
@@ -2037,22 +2365,33 @@ async function init() {
   settingTheme.value = normalizeAppTheme(localStorage.getItem('bjut_theme'));
   settingAccentColor.value = normalizeAccentColor(localStorage.getItem('bjut_accent_color'));
   settingColorMode.value = normalizeAppearanceColorMode(localStorage.getItem('bjut_color_mode'));
-  settingLogLevel.value = localStorage.getItem('bjut_log_level') || 'info';
+  settingLogLevel.value = recognizedLogLevel(localStorage.getItem('bjut_log_level')) ?? 'info';
+  settingAuthStack.value = localStorage.getItem('bjut_auth_stack') || 'auto';
   settingVpnCompatibility.value = localStorage.getItem('bjut_vpn_compatibility') || 'high';
   settingUpdateChannel.value = localStorage.getItem('bjut_update_channel') || 'release';
+  syncSettingsOverviewSummaries();
   if (window.__TAURI__) {
     void invoke<UpdateTarget>('get_update_target')
       .then(target => {
         const versionLabel = document.getElementById('app-version');
         if (versionLabel) versionLabel.textContent = `v${target.currentVersion}`;
+        const buildTime = document.querySelector<HTMLTimeElement>('#app-build-time');
+        if (buildTime && isBuildTimestamp(target.currentBuildTimestamp)) {
+          buildTime.dateTime = new Date(target.currentBuildTimestamp * 1000).toISOString();
+          buildTime.textContent = formatBuildTimestamp(target.currentBuildTimestamp);
+        }
+        syncSettingsOverviewSummaries();
       })
       .catch(error => console.warn('Failed to query application version:', error));
   }
   
   setupNavigation();
   setupPageHeaders();
+  setupBasicModals();
   setupScrollLayout();
+  overscrollBounce = setupOverscrollBounce();
   setupDisclosureMotion();
+  setupSwitchDrag();
   onBillingSourceChange(source => applyBillingSource(source));
   setRouterBillingProgressListener((percent,message)=>{
     if(getBillingSource()!=='router' || !billingCenterLoading)return;
@@ -2061,12 +2400,35 @@ async function init() {
   setRouterBillingDataListener(data => {
     if (getBillingSource() === 'router') renderBillingCenterData(data);
   });
-  routerWorkbench = setupRouterControl(() => accountsCache, message => log('路由协作', message), customConfirm);
+  routerWorkbench = setupRouterControl(
+    () => accountsCache,
+    message => log('路由协作', message),
+    customConfirm,
+    {
+      onLogsAvailabilityChange: available => {
+        routerLogsAvailable = available;
+        if (!available && virtualLogs.getSourceMode() === 'router') {
+          virtualLogs.setSourceMode('local');
+        }
+        headerMenus?.setLogSourceMode(virtualLogs.getSourceMode(), available);
+      },
+      onRouterLogsUpdated: (text, err) => {
+        const entries = err
+          ? [{
+            time: new Date().toLocaleTimeString(),
+            module: '路由器',
+            message: err,
+            type: 'error' as const,
+          }]
+          : parseRouterLogLines(text);
+        virtualLogs.setRouterEntries(entries);
+      },
+    },
+  );
   setupEventListeners();
   setupTrayPreferences(syncConfigToRust);
   setupDeviceUsage(syncConfigToRust);
   setupAdvancedDiagnostics();
-  setupNetworkQuality();
   setupQuickActions(activatePage);
   document.getElementById('setting-prefer-flow')!.addEventListener('change',async event=>{const input=event.target as HTMLInputElement;const previous=localStorage.getItem('bjut_prefer_remaining_flow');input.disabled=true;localStorage.setItem('bjut_prefer_remaining_flow',String(input.checked));try{await syncConfigToRust();}catch{localStorage.setItem('bjut_prefer_remaining_flow',previous||'false');input.checked=previous==='true';}finally{input.disabled=false;}});
   window.addEventListener('usage-preferences', updateUsagePreferences);
@@ -2211,6 +2573,19 @@ async function init() {
     }
   }
   await finishAppLaunch();
+  if (window.__TAURI__) {
+    const warmUpLogs = () => {
+      void virtualLogs.ensureLoaded();
+    };
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
+    };
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      idleWindow.requestIdleCallback(warmUpLogs, { timeout: 1800 });
+    } else {
+      window.setTimeout(warmUpLogs, 1500);
+    }
+  }
   await showStartupFailures();
   if(tosAccepted)onboarding.start();
 }
@@ -2296,11 +2671,25 @@ function renderAccountHealthPanel() {
     badge.className = `account-health-badge ${item.status}`;
     badge.textContent = accountHealthLabel(item.status);
     title.append(user, badge);
-    const detail = document.createElement('small');
-    const failure = item.lastFailureReason ? `；最近失败：${item.lastFailureReason}` : '';
-    detail.textContent = `${formatCooldown(item.cooldownSeconds)}；连续失败 ${item.consecutiveFailures} 次${failure}`;
-    detail.title = `最近成功：${formatHealthTime(item.lastSuccess)}；最近失败：${formatHealthTime(item.lastFailure)}`;
-    info.append(title, detail);
+    const metaRow = document.createElement('div');
+    metaRow.className = 'meta-chip-row';
+    for (const chipText of [
+      formatCooldown(item.cooldownSeconds),
+      `连续失败 ${item.consecutiveFailures} 次`,
+    ]) {
+      const chip = document.createElement('span');
+      chip.className = 'meta-chip';
+      chip.textContent = chipText;
+      metaRow.append(chip);
+    }
+    info.append(title, metaRow);
+    if (item.lastFailureReason) {
+      const reason = document.createElement('small');
+      reason.className = 'account-health-reason';
+      reason.textContent = `最近失败：${item.lastFailureReason}`;
+      info.append(reason);
+    }
+    info.title = `最近成功：${formatHealthTime(item.lastSuccess)}；最近失败：${formatHealthTime(item.lastFailure)}`;
     const reset = document.createElement('button');
     reset.className = 'btn btn-secondary btn-sm action-reset-health';
     reset.dataset.user = item.user;
@@ -2349,7 +2738,7 @@ async function refreshCredentialStorageHealth() {
 }
 
 function renderDiagnosticReport(report: DiagnosticReport) {
-  renderDiagnosticReportView(report, { busy: diagnosticRunActive || adapterRestartActive, renderHealth: health => networkExperience.renderHealth(health), formatTime: formatHealthTime });
+  renderDiagnosticReportView(report, { busy: diagnosticRunActive || adapterRestartActive, formatTime: formatHealthTime, renderIcons });
 }
 
 let diagnosticRunActive = false;
@@ -2391,9 +2780,18 @@ async function runDiagnostics() {
     await customAlert('网络诊断仅在桌面或移动应用中可用。');
     return;
   }
+  const setDiagnosticsButtonLabel = (label: string) => {
+    const span = btnRunDiagnostics.querySelector('span');
+    if (span) {
+      span.textContent = label;
+    } else {
+      btnRunDiagnostics.innerHTML = `<i data-lucide="activity"></i><span>${label}</span>`;
+      renderIcons(btnRunDiagnostics);
+    }
+  };
   btnRunDiagnostics.disabled = true;
   btnCopyDiagnostics.disabled = true;
-  btnRunDiagnostics.textContent = '诊断中…';
+  setDiagnosticsButtonLabel('诊断中…');
   diagnosticRunActive = true;
   diagnosticRunId = crypto.randomUUID();
   document.getElementById('diagnostic-steps')!.replaceChildren();
@@ -2403,19 +2801,10 @@ async function runDiagnostics() {
   diagnosticProgressValue = 0;
   updateDiagnosticProgress(0, '正在检查网络链路…', true);
   try {
-    const routerSteps = routerWorkbench?.diagnosticSteps() || Promise.resolve([]);
     lastDiagnosticReport = await invoke<DiagnosticReport>('run_network_diagnostics', { runId: diagnosticRunId });
-    const upstreamSteps = await routerSteps;
-    const joint=routerWorkbench?.jointDiagnosticStep(lastDiagnosticReport.overall==='healthy');
-    if(joint)upstreamSteps.unshift(joint);
-    lastDiagnosticReport.steps.push(...upstreamSteps);
-    if (lastDiagnosticReport.overall === 'healthy' && upstreamSteps.some(step => step.status !== 'success')) {
-      lastDiagnosticReport.overall = 'partial';
-      lastDiagnosticReport.summary = '当前设备联网正常，部分路由上游需检查';
-    }
     finishDiagnosticProgress();
     renderDiagnosticReport(lastDiagnosticReport);
-    await Promise.all([refreshAccountHealth(), refreshCredentialStorageHealth()]);
+    void Promise.allSettled([refreshAccountHealth(), refreshCredentialStorageHealth()]);
   } catch (error) {
     document.getElementById('diagnostic-summary-title')!.textContent = `诊断失败：${String(error)}`;
     diagnosticProgressVisibility.setVisible(false);
@@ -2423,7 +2812,7 @@ async function runDiagnostics() {
     diagnosticRunActive = false;
     btnRestartLgnAdapter.disabled = adapterRestartActive;
     btnRunDiagnostics.disabled = false;
-    btnRunDiagnostics.textContent = '开始诊断';
+    setDiagnosticsButtonLabel('开始诊断');
   }
 }
 
@@ -2468,7 +2857,8 @@ function renderNetworkProfiles() {
     info.className = 'network-profile-info';
     const title = document.createElement('strong');
     title.textContent = profile.name;
-    const details = document.createElement('small');
+    const metaRow = document.createElement('div');
+    metaRow.className = 'meta-chip-row';
     const account = profile.account_order[0] || '沿用全局账号顺序';
     const network = profile.ssid || '校园有线';
     const typePolicy = profile.auto_login_types || {};
@@ -2478,8 +2868,18 @@ function renderNetworkProfiles() {
       (typePolicy.type2 ?? legacyAutoLogin) ? 'bjut_wifi' : '',
       (typePolicy.type3 ?? legacyAutoLogin) ? 'lgn 有线' : '',
     ].filter(Boolean).join('/');
-    details.textContent = `${network} · ${profile.login_type === 'auto' ? '自动协议' : profile.login_type} · 自动登录 ${enabledTypes || '全关'} · ${account}`;
-    info.append(title, details);
+    for (const chipText of [
+      network,
+      profile.login_type === 'auto' ? '自动协议' : profile.login_type,
+      `自动登录 ${enabledTypes || '全关'}`,
+      account,
+    ]) {
+      const chip = document.createElement('span');
+      chip.className = 'meta-chip';
+      chip.textContent = chipText;
+      metaRow.append(chip);
+    }
+    info.append(title, metaRow);
     const actions = document.createElement('div');
     actions.className = 'network-profile-actions';
     const toggle = document.createElement('button');
@@ -2538,15 +2938,20 @@ function setupEventDrivenNetworkDetection() {
       void invoke('notify_network_change', { source });
     }, 500);
   };
-  window.addEventListener('online', () => notify('浏览器 online'));
-  window.addEventListener('offline', () => notify('浏览器 offline'));
-  const connection = navigator.connection;
-  connection?.addEventListener?.('change', () => notify('系统连接属性'));
-  window.__nativeNetworkChanged = (source = 'Android NetworkCallback') => notify(source);
+  const browserEvent = (source: string) => {
+    if (window.AndroidBridge?.observeNetworkChange) window.AndroidBridge.observeNetworkChange();
+    else notify(source);
+  };
+  window.addEventListener('online', () => browserEvent('浏览器 online'));
+  window.addEventListener('offline', () => browserEvent('浏览器 offline'));
+  if (!IS_ANDROID) navigator.connection?.addEventListener?.('change', () => notify('系统连接属性'));
+  window.__nativeNetworkChanged = (source = 'Android NetworkCallback') => {
+    if (window.__TAURI__) void invoke('notify_network_change', { source, addressSettled: true });
+  };
   window.__nativeNotificationAction = async (action: 'check' | 'pause' | 'resume') => {
     if (!window.__TAURI__) return;
     if (action === 'check') {
-      await invoke('notify_network_change', { source: 'Android 常驻通知' });
+      await invoke('trigger_manual_check');
     } else {
       await invoke('set_auto_login_pause', { minutes: action === 'pause' ? 60 : 0 });
     }
@@ -2608,6 +3013,7 @@ function setPermissionHealthCollapsed(collapsed: boolean) {
   btnTogglePermissions.setAttribute('aria-expanded', String(!collapsed));
   permissionHealthList.setAttribute('aria-hidden', String(collapsed));
   permissionHealthToggleLabel.textContent = collapsed ? '展开详情' : '收起详情';
+  setVisible(permissionHealthList, !collapsed);
 }
 
 async function refreshPermissionHealth() {
@@ -2672,7 +3078,12 @@ function syncBillingCenterMessageVisibility() {
 function activateBillingWorkbenchSection(section: string, resetScroll = false) {
   if(section==='upstreams' && getBillingSource()!=='router')section='overview';
   if (!billingWorkbenchSections.includes(section as BillingWorkbenchSection)) return;
-  const changed = activeBillingWorkbenchSection !== section;
+  const prevSection = activeBillingWorkbenchSection;
+  const changed = prevSection !== section;
+  if (changed && !resetScroll && document.getElementById('billing-center')?.classList.contains('active')) {
+    saveViewScrollPosition(`billing-center:${prevSection}`);
+  }
+  overscrollBounce.reset();
   activeBillingWorkbenchSection = section as BillingWorkbenchSection;
   document.getElementById('billing-center')!.classList.toggle('is-uplink-summary',section==='upstreams');
   if(changed && section==='upstreams') {
@@ -2680,9 +3091,11 @@ function activateBillingWorkbenchSection(section: string, resetScroll = false) {
     billingCenterMessage.textContent='';
     void getRouterBillingBridge()?.refreshSummary().catch(error=>{if(generation!==billingViewGeneration || getBillingSource()!=='router')return;billingCenterMessage.textContent=String(error);syncBillingCenterMessageVisibility();});
   }
-  billingCenterSubtitle.textContent = getBillingSource() === 'router' && activeBillingWorkbenchSection === 'recharge'
-    ? '路由器计费不包含充值'
-    : billingWorkbenchSectionSubtitles[activeBillingWorkbenchSection];
+  if (billingCenterSubtitle) {
+    billingCenterSubtitle.textContent = getBillingSource() === 'router' && activeBillingWorkbenchSection === 'recharge'
+      ? '路由器计费不包含充值'
+      : billingWorkbenchSectionSubtitles[activeBillingWorkbenchSection];
+  }
   if (activeBillingWorkbenchSection === 'recharge' && rechargePayerFollowsBilling) {
     const user = selectedBillingAccountUser();
     const account = availableBillingAccounts().some(account => account.user === user) ? user : defaultBillingAccountUser();
@@ -2707,6 +3120,7 @@ function activateBillingWorkbenchSection(section: string, resetScroll = false) {
     button.classList.toggle('active', active);
     button.setAttribute('aria-selected', String(active));
   });
+  syncLiquidNav({ animate: changed });
   syncBillingCenterMessageVisibility();
   rechargeHours.setActive(document.getElementById('billing-center')!.classList.contains('active')
     && activeBillingWorkbenchSection === 'recharge');
@@ -2718,70 +3132,873 @@ function activateBillingWorkbenchSection(section: string, resetScroll = false) {
     }, 260);
   }
   if (resetScroll) {
-    document.querySelector<HTMLElement>('main')?.scrollTo({ top: 0, behavior: 'auto' });
+    const mainEl = document.querySelector<HTMLElement>('main');
+    mainEl?.scrollTo({ top: 0, behavior: 'auto' });
+    mainEl?.classList.remove('is-scrolled');
+    viewScrollPositions.set(`billing-center:${activeBillingWorkbenchSection}`, 0);
+  } else if (changed && document.getElementById('billing-center')?.classList.contains('active')) {
+    restoreViewScrollPosition(`billing-center:${activeBillingWorkbenchSection}`);
+  }
+}
+
+const SETTINGS_SUBPAGE_META: Record<string, { title: string; description: string }> = {
+  appearance: {
+    title: '外观与界面',
+    description: '界面主题、明暗模式、强调色与控制台显示',
+  },
+  automation: {
+    title: '自动化与网络检测',
+    description: '后台自动登录、检测频率、认证网卡与网络档案',
+  },
+  security: {
+    title: '网络安全与权限',
+    description: 'VPN 共存兼容、Wi-Fi 黑白名单与系统权限健康',
+  },
+  'notifications-usage': {
+    title: '通知与流量统计',
+    description: '余额与流量提醒、统计保留规则与 Android 通知',
+  },
+  router: {
+    title: '路由协作',
+    description: '局域网 BJUT 路由器连接、上游接口与固件维护',
+  },
+  advanced: {
+    title: '数据、日志与维护',
+    description: '配置导入导出、更新通道、日志级别与首次引导',
+  },
+  about: {
+    title: '关于与更新',
+    description: '版本信息、应用更新、开源仓库与隐私原则',
+  },
+};
+
+const THEME_SUMMARY_LABELS: Record<string, string> = {
+  basic: 'Basic',
+  apple27: 'Apple OS 27',
+  winui: 'WinUI',
+};
+
+const COLOR_MODE_SUMMARY_LABELS: Record<string, string> = {
+  system: '跟随系统',
+  dark: '深色',
+  light: '浅色',
+};
+
+const VPN_SUMMARY_LABELS: Record<string, string> = {
+  minimum: '最低兼容',
+  low: '较低兼容',
+  high: '高兼容',
+  maximum: '明文临时',
+};
+
+let activeSettingsSubpage: string | null = null;
+let settingsSubpageInitialized = false;
+let settingsMotionTimer: number | null = null;
+
+function setSettingsSummaryText(id: string, text: string) {
+  const node = document.getElementById(id);
+  if (node) node.textContent = text;
+}
+
+function syncSettingsOverviewSummaries() {
+  const theme = normalizeAppTheme(localStorage.getItem('bjut_theme'));
+  const colorMode = normalizeAppearanceColorMode(localStorage.getItem('bjut_color_mode'));
+  setSettingsSummaryText(
+    'settings-summary-appearance',
+    `${THEME_SUMMARY_LABELS[theme] || 'Basic'} · ${COLOR_MODE_SUMMARY_LABELS[colorMode] || '跟随系统'}`,
+  );
+  setSettingsSummaryText(
+    'settings-summary-automation',
+    autoLoginEnabled ? '自动登录开启' : '仅手动登录',
+  );
+  const vpn = localStorage.getItem('bjut_vpn_compatibility') || 'high';
+  setSettingsSummaryText('settings-summary-security', VPN_SUMMARY_LABELS[vpn] || '高兼容');
+  const routerForm = document.getElementById('router-settings-form');
+  const routerConnected = routerForm ? !routerForm.hidden : false;
+  setSettingsSummaryText('settings-summary-router', routerConnected ? '已连接' : '未连接');
+  const alertsOn = settingUsageAlerts?.checked ?? (localStorage.getItem('bjut_usage_alerts') !== 'false');
+  const trafficOn = localStorage.getItem('bjut_traffic_monitor_enabled') === 'true';
+  setSettingsSummaryText(
+    'settings-summary-usage',
+    `${alertsOn ? '提醒开启' : '提醒关闭'}${trafficOn ? ' · 统计开启' : ''}`,
+  );
+  const channel = localStorage.getItem('bjut_update_channel') || 'release';
+  setSettingsSummaryText('settings-summary-advanced', channel === 'prerelease' ? '预览版' : '正式版');
+  const versionText = document.getElementById('app-version')?.textContent?.trim() || 'v0.1.6';
+  setSettingsSummaryText('settings-summary-about', versionText);
+}
+
+const viewScrollPositions = new Map<string, number>();
+
+function getViewScrollKey(pageId: string): string {
+  if (pageId === 'settings') {
+    return activeSettingsSubpage ? `settings:${activeSettingsSubpage}` : 'settings:home';
+  }
+  if (pageId === 'billing-center') {
+    return `billing-center:${activeBillingWorkbenchSection}`;
+  }
+  return pageId;
+}
+
+function saveViewScrollPosition(key: string): number {
+  const mainEl = document.getElementById('main-content');
+  if (!mainEl || !key) return 0;
+  const top = Math.max(0, mainEl.scrollTop);
+  viewScrollPositions.set(key, top);
+  return top;
+}
+
+function restoreViewScrollPosition(key: string, currentScrollTop?: number): number {
+  const mainEl = document.getElementById('main-content');
+  if (!mainEl) return 0;
+  const saved = viewScrollPositions.get(key) ?? 0;
+  if (saved === 0 && currentScrollTop === 0) {
+    if (mainEl.classList.contains('is-scrolled')) mainEl.classList.remove('is-scrolled');
+    return 0;
+  }
+  const activeTop = currentScrollTop ?? mainEl.scrollTop;
+  if (Math.abs(activeTop - saved) >= 1) {
+    mainEl.scrollTo({ top: saved, behavior: 'auto' });
+  }
+  mainEl.classList.toggle('is-scrolled', saved > 4);
+  return saved;
+}
+
+function openSettingsSubpage(
+  subpage: string | null,
+  options: { animate?: boolean; resetScroll?: boolean; restoreScroll?: boolean; skipSave?: boolean; deferSummaries?: boolean; skipCloseSelect?: boolean } = {},
+) {
+  if (!options.skipCloseSelect) CustomSelect.closeOpen();
+  const prevSubpage = activeSettingsSubpage;
+  const meta = subpage ? SETTINGS_SUBPAGE_META[subpage] : undefined;
+  const nextSubpage = meta ? subpage : null;
+  const changed = prevSubpage !== nextSubpage;
+  overscrollBounce.reset();
+  if (changed && !options.skipSave && document.getElementById('settings')?.classList.contains('active')) {
+    saveViewScrollPosition(prevSubpage ? `settings:${prevSubpage}` : 'settings:home');
+  }
+  activeSettingsSubpage = nextSubpage;
+
+  const backBtn = document.getElementById('btn-settings-back');
+  const titleEl = document.getElementById('settings-page-title');
+  const homeEl = document.getElementById('settings-home');
+  const subpageEls = document.querySelectorAll<HTMLElement>('.settings-subpage[data-settings-subpage]');
+
+  let visiblePanel: HTMLElement | null = null;
+  if (changed || !settingsSubpageInitialized) {
+    settingsSubpageInitialized = true;
+    if (backBtn) backBtn.hidden = !nextSubpage;
+    if (titleEl) titleEl.textContent = meta ? meta.title : SETTINGS_COPY.pageTitle;
+    if (homeEl) homeEl.hidden = Boolean(nextSubpage);
+
+    visiblePanel = nextSubpage ? null : homeEl;
+    subpageEls.forEach(panel => {
+      const isMatch = panel.dataset.settingsSubpage === nextSubpage;
+      panel.hidden = !isMatch;
+      panel.classList.remove('settings-subpage-enter');
+      if (isMatch) visiblePanel = panel;
+    });
+    homeEl?.classList.remove('settings-home-enter');
+  }
+
+  if (!nextSubpage) {
+    if (!options.deferSummaries) syncSettingsOverviewSummaries();
+  } else if (nextSubpage === 'security') {
+    void refreshPermissionHealth();
+  }
+
+  if (options.resetScroll === true) {
+    const mainEl = document.getElementById('main-content');
+    if (mainEl) {
+      mainEl.scrollTo({ top: 0, behavior: 'auto' });
+      mainEl.classList.remove('is-scrolled');
+    }
+    viewScrollPositions.set(nextSubpage ? `settings:${nextSubpage}` : 'settings:home', 0);
+  } else if (options.restoreScroll !== false) {
+    restoreViewScrollPosition(nextSubpage ? `settings:${nextSubpage}` : 'settings:home');
+  }
+
+  if (settingsMotionTimer !== null) {
+    window.clearTimeout(settingsMotionTimer);
+    settingsMotionTimer = null;
+  }
+
+  const shouldAnimate = options.animate !== false
+    && changed
+    && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (visiblePanel && shouldAnimate) {
+    const enterClass = nextSubpage ? 'settings-subpage-enter' : 'settings-home-enter';
+    void visiblePanel.offsetWidth;
+    visiblePanel.classList.add(enterClass);
+    settingsMotionTimer = window.setTimeout(() => {
+      visiblePanel?.classList.remove(enterClass);
+      settingsMotionTimer = null;
+    }, 240);
+  }
+}
+
+const NAV_PAGE_ORDER: Record<string, number> = {
+  dashboard: 0,
+  'billing-center': 0.5,
+  accounts: 1,
+  diagnostics: 2,
+  logs: 3,
+  settings: 4,
+};
+interface MainContentBoxCache {
+  top: number;
+  left: number;
+  width: number;
+  vw: number;
+  vh: number;
+}
+interface StagedNavPage {
+  id: string;
+  el: HTMLElement;
+  headerEl: HTMLElement | null;
+  forward: boolean;
+  prevScrollTop: number;
+  targetScrollTop: number;
+}
+interface ActiveOverlaySlide {
+  enteringEl: HTMLElement;
+  leavingEl: HTMLElement;
+  headerEl: HTMLElement | null;
+  targetId: string;
+  targetScrollTop: number;
+  cleanupScrollIntent: () => void;
+}
+
+let cachedMainContentBox: MainContentBoxCache | null = null;
+let stagedNavPage: StagedNavPage | null = null;
+let activeOverlaySlide: ActiveOverlaySlide | null = null;
+let cancelPageSlide: (() => void) | null = null;
+let activeLeavingPage: HTMLElement | null = null;
+let activeLeavingHeader: HTMLElement | null = null;
+let pageTransitionSeq = 0;
+let pendingPageTransitionTasks: Array<{ seq: number; run: () => void }> = [];
+
+let deferredTaskFlushTimer: number | null = null;
+let navSettlingCleanup: (() => void) | null = null;
+
+function measureNormalMainBox(mainEl: HTMLElement): MainContentBoxCache | null {
+  if (
+    document.getElementById('logs')?.classList.contains('active')
+    || mainEl.classList.contains('is-overlay-slide')
+    || activeOverlaySlide
+  ) {
+    return null;
+  }
+  const style = getComputedStyle(mainEl);
+  const padTop = Number.parseFloat(style.paddingTop) || 0;
+  const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+  const padRight = Number.parseFloat(style.paddingRight) || 0;
+  const scrollInset = Number.parseFloat(style.getPropertyValue('--scroll-inset')) || 0;
+  const width = mainEl.clientWidth - padLeft - padRight;
+  if (width <= 0) return null;
+  cachedMainContentBox = {
+    top: padTop,
+    left: padLeft + scrollInset / 2,
+    width,
+    vw: window.innerWidth,
+    vh: window.innerHeight,
+  };
+  return cachedMainContentBox;
+}
+
+function clearStagedNavPage() {
+  if (!stagedNavPage) return;
+  const { el, headerEl } = stagedNavPage;
+  stagedNavPage = null;
+  el.classList.remove('page-nav-stage', 'page-nav-stage-right', 'page-nav-stage-left');
+  el.style.top = '';
+  el.style.left = '';
+  el.style.width = '';
+  el.style.height = '';
+  if (headerEl) headerEl.style.top = '';
+}
+
+function invalidateMainBoxAndStage() {
+  cachedMainContentBox = null;
+  clearStagedNavPage();
+  const mainEl = document.getElementById('main-content');
+  if (mainEl) {
+    window.requestAnimationFrame(() => {
+      const curMain = document.getElementById('main-content');
+      if (curMain) measureNormalMainBox(curMain);
+    });
+  }
+}
+
+function commitOverlaySlide() {
+  if (!activeOverlaySlide) return;
+  const slide = activeOverlaySlide;
+  activeOverlaySlide = null;
+  slide.cleanupScrollIntent();
+
+  const mainEl = document.getElementById('main-content');
+  mainEl?.classList.remove('is-overlay-slide');
+
+  slide.enteringEl.classList.remove('page-slide-overlay', 'page-slide-from-right', 'page-slide-from-left');
+  slide.enteringEl.style.top = '';
+  slide.enteringEl.style.left = '';
+  slide.enteringEl.style.width = '';
+  slide.enteringEl.style.height = '';
+  if (slide.headerEl) slide.headerEl.style.top = '';
+
+  slide.leavingEl.classList.remove('page-slide-leave-in-flow', 'page-slide-leave-left', 'page-slide-leave-right');
+  slide.leavingEl.style.top = '';
+  slide.leavingEl.style.left = '';
+  slide.leavingEl.style.width = '';
+  slide.leavingEl.style.height = '';
+
+  if (mainEl) {
+    if (slide.targetId === 'logs') {
+      if (mainEl.scrollTop >= 1) mainEl.scrollTo({ top: 0, behavior: 'auto' });
+      const logsTop = document.querySelector<HTMLElement>('#logs .logs-container')?.scrollTop ?? 0;
+      mainEl.classList.toggle('is-scrolled', logsTop > 4);
+    } else {
+      if (Math.abs(mainEl.scrollTop - slide.targetScrollTop) >= 1) {
+        mainEl.scrollTo({ top: slide.targetScrollTop, behavior: 'auto' });
+      }
+      mainEl.classList.toggle('is-scrolled', slide.targetScrollTop > 4);
+      if (
+        !cachedMainContentBox
+        || cachedMainContentBox.vw !== window.innerWidth
+        || cachedMainContentBox.vh !== window.innerHeight
+      ) {
+        measureNormalMainBox(mainEl);
+      }
+    }
+  }
+}
+
+function clearNavSettlingState() {
+  if (navSettlingCleanup) {
+    const cleanup = navSettlingCleanup;
+    navSettlingCleanup = null;
+    cleanup();
+  }
+  document.getElementById('main-content')?.classList.remove('is-nav-settling');
+}
+
+function cleanupLeavingPage() {
+  commitOverlaySlide();
+  if (activeLeavingHeader) {
+    activeLeavingHeader.style.transform = '';
+    activeLeavingHeader = null;
+  }
+  if (activeLeavingPage) {
+    activeLeavingPage.classList.remove('page-slide-leave-left', 'page-slide-leave-right', 'page-slide-leave-in-flow');
+    activeLeavingPage.style.top = '';
+    activeLeavingPage.style.left = '';
+    activeLeavingPage.style.width = '';
+    activeLeavingPage.style.height = '';
+    activeLeavingPage = null;
+  }
+}
+
+function settlePendingSlideNow() {
+  clearNavSettlingState();
+  cancelPageSlide?.();
+  cancelPageSlide = null;
+  if (deferredTaskFlushTimer !== null) {
+    window.clearTimeout(deferredTaskFlushTimer);
+    deferredTaskFlushTimer = null;
+  }
+  const mainEl = document.getElementById('main-content');
+  mainEl?.classList.remove('is-page-sliding', 'is-page-slide-prep');
+  pages.forEach(page => {
+    page.classList.remove('page-slide-from-right', 'page-slide-from-left');
+  });
+  cleanupLeavingPage();
+  flushPageTransitionTasks();
+}
+
+function stageNavTargetPage(targetId: string) {
+  if (
+    !IS_ANDROID
+    || window.innerWidth > 768
+    || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return;
+  }
+  const mainEl = document.getElementById('main-content');
+  if (!mainEl) return;
+  if (activeOverlaySlide || mainEl.classList.contains('is-page-sliding') || mainEl.classList.contains('is-nav-settling')) {
+    settlePendingSlideNow();
+  }
+  const prevPageEl = document.querySelector<HTMLElement>('.page.active');
+  const nextPageEl = document.getElementById(targetId);
+  if (
+    !prevPageEl
+    || !nextPageEl
+    || prevPageEl === nextPageEl
+    || targetId === 'billing-center'
+    || prevPageEl.id === 'billing-center'
+    || (targetId === 'settings' && activeSettingsSubpage !== null)
+    || (targetId === 'logs' && !warmedPageIds.has('logs'))
+  ) {
+    clearStagedNavPage();
+    return;
+  }
+  if (stagedNavPage?.id === targetId && stagedNavPage.el === nextPageEl) return;
+  clearStagedNavPage();
+
+  let box = cachedMainContentBox;
+  if (!box || box.vw !== window.innerWidth || box.vh !== window.innerHeight) {
+    box = measureNormalMainBox(mainEl);
+  }
+  if (!box && targetId !== 'logs') return;
+
+  const prevScrollTop = Math.max(0, mainEl.scrollTop);
+  const targetScrollTop = targetId === 'logs'
+    ? 0
+    : (viewScrollPositions.get(getViewScrollKey(targetId)) ?? 0);
+  const forward = (NAV_PAGE_ORDER[targetId] ?? 0) >= (NAV_PAGE_ORDER[prevPageEl.id] ?? 0);
+
+  let headerEl: HTMLElement | null = null;
+  if (targetId === 'logs') {
+    nextPageEl.style.top = `${prevScrollTop}px`;
+    nextPageEl.style.left = '0px';
+    nextPageEl.style.width = '100%';
+    nextPageEl.style.height = '100%';
+  } else if (box) {
+    nextPageEl.style.top = `${prevScrollTop - targetScrollTop + box.top}px`;
+    nextPageEl.style.left = `${box.left}px`;
+    nextPageEl.style.width = `${box.width}px`;
+    nextPageEl.style.height = '';
+    if (prevPageEl.id === 'logs') {
+      headerEl = nextPageEl.querySelector<HTMLElement>(':scope > .page-header');
+      if (headerEl) headerEl.style.top = `${box.top}px`;
+    }
+  }
+  if (nextPageEl.classList.contains('page-prewarm')) {
+    nextPageEl.classList.remove('page-prewarm');
+  }
+  nextPageEl.classList.add('page-nav-stage', forward ? 'page-nav-stage-right' : 'page-nav-stage-left');
+  stagedNavPage = { id: targetId, el: nextPageEl, headerEl, forward, prevScrollTop, targetScrollTop };
+}
+
+function flushPageTransitionTasks() {
+  if (deferredTaskFlushTimer !== null) {
+    window.clearTimeout(deferredTaskFlushTimer);
+    deferredTaskFlushTimer = null;
+  }
+  const tasks = pendingPageTransitionTasks;
+  pendingPageTransitionTasks = [];
+  for (const task of tasks) {
+    if (task.seq === pageTransitionSeq) task.run();
+  }
+}
+
+function clearPageSlideState(flushTasks = false) {
+  clearNavSettlingState();
+  cancelPageSlide?.();
+  cancelPageSlide = null;
+  if (deferredTaskFlushTimer !== null) {
+    window.clearTimeout(deferredTaskFlushTimer);
+    deferredTaskFlushTimer = null;
+  }
+  const mainEl = document.getElementById('main-content');
+  mainEl?.classList.remove('is-page-sliding', 'is-page-slide-prep');
+  pages.forEach(page => {
+    page.classList.remove('page-slide-from-right', 'page-slide-from-left');
+  });
+  if (flushTasks) {
+    if (IS_ANDROID && isLiquidNavAnimating()) {
+      const seq = pageTransitionSeq;
+      if (mainEl) {
+        mainEl.classList.add('is-nav-settling');
+        const onScrollIntent = () => {
+          if (activeOverlaySlide) settlePendingSlideNow();
+          else clearNavSettlingState();
+        };
+        mainEl.addEventListener('touchstart', onScrollIntent, { passive: true, once: true });
+        mainEl.addEventListener('wheel', onScrollIntent, { passive: true, once: true });
+        navSettlingCleanup = () => {
+          mainEl.removeEventListener('touchstart', onScrollIntent);
+          mainEl.removeEventListener('wheel', onScrollIntent);
+        };
+      }
+      const runIfCurrent = () => {
+        if (seq !== pageTransitionSeq) return;
+        clearNavSettlingState();
+        cleanupLeavingPage();
+        if (pendingPageTransitionTasks.length) {
+          flushPageTransitionTasks();
+        }
+      };
+      whenLiquidNavSettled(runIfCurrent);
+      deferredTaskFlushTimer = window.setTimeout(runIfCurrent, 560);
+    } else {
+      cleanupLeavingPage();
+      flushPageTransitionTasks();
+    }
+  } else {
+    cleanupLeavingPage();
+    pages.forEach(page => {
+      page.classList.remove('page-slide-leave-left', 'page-slide-leave-right', 'page-slide-leave-in-flow');
+    });
+    pendingPageTransitionTasks = [];
   }
 }
 
 function activatePage(target: string, navTarget = target) {
-  const pageChanged = !document.getElementById(target)?.classList.contains('active');
-  const consoleExpanded = target === 'dashboard' || target === 'billing-center';
-  const billingExpanded = target === 'billing-center';
-  document.body.classList.toggle('billing-center-active', IS_ANDROID && billingExpanded);
+  let resolvedTarget = target;
+  let resolvedNavTarget = navTarget;
+  let requestedSettingsSubpage: string | null | undefined;
+  if (resolvedTarget.startsWith('settings:')) {
+    requestedSettingsSubpage = resolvedTarget.slice('settings:'.length);
+    resolvedTarget = 'settings';
+    resolvedNavTarget = 'settings';
+  }
+  const prevPageEl = document.querySelector<HTMLElement>('.page.active');
+  const prevPageId = prevPageEl?.id || 'dashboard';
+  const nextPageEl = document.getElementById(resolvedTarget);
+  const pageChanged = Boolean(nextPageEl && prevPageEl !== nextPageEl);
+  const mainEl = document.getElementById('main-content');
+  const shouldSlide = Boolean(
+    pageChanged
+    && prevPageEl
+    && nextPageEl
+    && mainEl
+    && IS_ANDROID
+    && window.innerWidth <= 768
+    && !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+  if (!pageChanged || !shouldSlide) {
+    CustomSelect.closeOpen(pageChanged && !shouldSlide);
+  }
+
+  let matchedStage: StagedNavPage | null = null;
+  if (
+    shouldSlide
+    && stagedNavPage
+    && stagedNavPage.id === resolvedTarget
+    && stagedNavPage.el === nextPageEl
+    && prevPageId !== 'billing-center'
+    && resolvedTarget !== 'billing-center'
+    && requestedSettingsSubpage === undefined
+    && !(resolvedTarget === 'settings' && activeSettingsSubpage !== null)
+  ) {
+    matchedStage = stagedNavPage;
+    stagedNavPage = null;
+  } else {
+    clearStagedNavPage();
+  }
+
+  let mainRectTop = 0;
+  let prevRectTop = 0;
+  let leaveLeft = 0;
+  let leaveWidth = 0;
+  let leaveHeight = 0;
+  let leaveHeaderOffset = 0;
+  if (shouldSlide && !matchedStage && prevPageEl && mainEl) {
+    const mainRect = mainEl.getBoundingClientRect();
+    const prevRect = prevPageEl.getBoundingClientRect();
+    const prevHeaderRect = prevPageEl.querySelector<HTMLElement>(':scope > .page-header')?.getBoundingClientRect();
+    mainRectTop = mainRect.top;
+    prevRectTop = prevRect.top;
+    leaveLeft = prevRect.left - mainRect.left;
+    leaveWidth = prevRect.width;
+    leaveHeight = prevRect.height;
+    leaveHeaderOffset = prevHeaderRect ? Math.max(0, prevHeaderRect.top - prevRect.top) : 0;
+  }
+  const nextLogsScrollTop = resolvedTarget === 'logs'
+    ? (document.querySelector<HTMLElement>('#logs .logs-container')?.scrollTop ?? 0)
+    : 0;
+
+  let prevScrollTop = 0;
+  if (pageChanged) {
+    headerMenus?.closeAll(true);
+    pageTransitionSeq += 1;
+    clearPageSlideState();
+    prevScrollTop = saveViewScrollPosition(getViewScrollKey(prevPageId));
+    overscrollBounce.reset();
+    if (resolvedTarget !== 'logs') {
+      virtualLogs.setActive(false);
+    }
+  }
+  const activeTransitionSeq = pageTransitionSeq;
+
+  const consoleExpanded = resolvedTarget === 'dashboard' || resolvedTarget === 'billing-center';
+  const billingExpanded = resolvedTarget === 'billing-center';
+  const isAndroidMobile = IS_ANDROID && window.innerWidth <= 768;
+  document.body.classList.toggle('billing-center-active', !document.body.classList.contains('is-desktop') && billingExpanded);
   navItems.forEach(item => {
     const itemTarget = item.getAttribute('data-target');
-    const active = itemTarget === navTarget
-      || (itemTarget === 'dashboard' && target === 'billing-center');
+    const active = itemTarget === resolvedNavTarget
+      || (itemTarget === 'dashboard' && resolvedTarget === 'billing-center');
     item.classList.toggle('active', active);
   });
-  navPageLinks.forEach(link => {
-    link.classList.toggle('active', link.dataset.navPageTarget === target);
+  if (!isAndroidMobile) {
+    navPageLinks.forEach(link => {
+      link.classList.toggle('active', link.dataset.navPageTarget === resolvedTarget);
+    });
+    const nav = document.getElementById('nav');
+    nav?.classList.toggle('dashboard-expanded', consoleExpanded);
+    nav?.classList.toggle('billing-active', billingExpanded);
+    nav?.querySelector<HTMLElement>('.nav-dashboard-parent')
+      ?.setAttribute('aria-expanded', String(consoleExpanded));
+    nav?.querySelector<HTMLElement>('[data-nav-page-target="billing-center"]')
+      ?.setAttribute('aria-expanded', String(billingExpanded));
+    nav?.querySelector<HTMLElement>('.nav-dashboard-children')
+      ?.setAttribute('aria-hidden', String(!consoleExpanded));
+    nav?.querySelector<HTMLElement>('.nav-billing-tree')
+      ?.setAttribute('aria-hidden', String(!billingExpanded));
+  }
+
+  // Sync mobile dock before dirtying destination page DOM so positionPill avoids forced full-page layout.
+  const syncNavEarly = resolvedTarget !== 'billing-center' && prevPageId !== 'billing-center';
+  if (syncNavEarly) {
+    syncLiquidNav({ animate: true });
+  }
+
+  const prevOrder = NAV_PAGE_ORDER[prevPageId] ?? 0;
+  const nextOrder = NAV_PAGE_ORDER[resolvedTarget] ?? 0;
+  const forward = nextOrder >= prevOrder;
+  const wasTargetWarmed = warmedPageIds.has(resolvedTarget);
+  warmedPageIds.add(resolvedTarget);
+
+  pages.forEach(page => {
+    const active = page.id === resolvedTarget;
+    if (page.classList.contains('page-prewarm')) page.classList.remove('page-prewarm');
+    if (page.classList.contains('active') !== active) page.classList.toggle('active', active);
+    if (IS_ANDROID) {
+      if (active) {
+        if (page.hasAttribute('aria-hidden')) page.removeAttribute('aria-hidden');
+      } else if (page.getAttribute('aria-hidden') !== 'true') {
+        page.setAttribute('aria-hidden', 'true');
+      }
+    }
   });
-  const nav = document.getElementById('nav');
-  nav?.classList.toggle('dashboard-expanded', consoleExpanded);
-  nav?.classList.toggle('billing-active', billingExpanded);
-  nav?.querySelector<HTMLElement>('.nav-dashboard-parent')
-    ?.setAttribute('aria-expanded', String(consoleExpanded));
-  nav?.querySelector<HTMLElement>('[data-nav-page-target="billing-center"]')
-    ?.setAttribute('aria-expanded', String(billingExpanded));
-  nav?.querySelector<HTMLElement>('.nav-dashboard-children')
-    ?.setAttribute('aria-hidden', String(!consoleExpanded));
-  nav?.querySelector<HTMLElement>('.nav-billing-tree')
-    ?.setAttribute('aria-hidden', String(!billingExpanded));
-  pages.forEach(page => page.classList.toggle('active', page.id === target));
-  routerWorkbench?.onPage(target);
-  rechargeHours.setActive(target === 'billing-center' && activeBillingWorkbenchSection === 'recharge');
-  if (pageChanged) {
-    document.getElementById('main-content')?.scrollTo({ top: 0, behavior: 'auto' });
+
+  if (resolvedTarget === 'settings') {
+    if (requestedSettingsSubpage !== undefined) {
+      openSettingsSubpage(
+        requestedSettingsSubpage,
+        pageChanged
+          ? { animate: true, resetScroll: true, skipSave: true, restoreScroll: false, skipCloseSelect: shouldSlide }
+          : { animate: true, resetScroll: true },
+      );
+    } else if (pageChanged) {
+      if (activeSettingsSubpage !== null || !settingsSubpageInitialized) {
+        openSettingsSubpage(null, {
+          animate: false,
+          resetScroll: false,
+          skipSave: true,
+          restoreScroll: false,
+          deferSummaries: shouldSlide,
+          skipCloseSelect: shouldSlide,
+        });
+      }
+    } else {
+      syncSettingsOverviewSummaries();
+    }
   }
-  if (target === 'diagnostics') {
-    void Promise.all([refreshAccountHealth(), refreshCredentialStorageHealth()]);
+
+  let restoredScrollTop = 0;
+  if (matchedStage && shouldSlide && prevPageEl && nextPageEl && mainEl) {
+    if (Math.abs(prevScrollTop - matchedStage.prevScrollTop) >= 1) {
+      const boxTop = resolvedTarget === 'logs' ? 0 : (cachedMainContentBox?.top ?? 0);
+      nextPageEl.style.top = `${prevScrollTop - matchedStage.targetScrollTop + boxTop}px`;
+    }
+    mainEl.classList.add('is-page-sliding', 'is-overlay-slide');
+    nextPageEl.classList.remove('page-nav-stage', 'page-nav-stage-right', 'page-nav-stage-left');
+    nextPageEl.classList.add('page-slide-overlay', forward ? 'page-slide-from-right' : 'page-slide-from-left');
+    prevPageEl.classList.add('page-slide-leave-in-flow', forward ? 'page-slide-leave-left' : 'page-slide-leave-right');
+    activeLeavingPage = prevPageEl;
+    activeLeavingHeader = null;
+    const onScrollIntent = () => settlePendingSlideNow();
+    mainEl.addEventListener('touchstart', onScrollIntent, { passive: true, once: true });
+    mainEl.addEventListener('wheel', onScrollIntent, { passive: true, once: true });
+    activeOverlaySlide = {
+      enteringEl: nextPageEl,
+      leavingEl: prevPageEl,
+      headerEl: matchedStage.headerEl,
+      targetId: resolvedTarget,
+      targetScrollTop: matchedStage.targetScrollTop,
+      cleanupScrollIntent: () => {
+        mainEl.removeEventListener('touchstart', onScrollIntent);
+        mainEl.removeEventListener('wheel', onScrollIntent);
+      },
+    };
+    const nextActiveScrollTop = resolvedTarget === 'logs' ? nextLogsScrollTop : matchedStage.targetScrollTop;
+    mainEl.classList.toggle('is-scrolled', nextActiveScrollTop > 4);
+  } else {
+    if (shouldSlide && prevPageEl && nextPageEl && mainEl) {
+      const targetScrollTop = resolvedTarget === 'settings' && requestedSettingsSubpage !== undefined
+        ? 0
+        : (viewScrollPositions.get(getViewScrollKey(resolvedTarget)) ?? 0);
+      const leaveTop = (prevRectTop - mainRectTop) + targetScrollTop;
+      mainEl.classList.add('is-page-sliding');
+      if (!wasTargetWarmed) mainEl.classList.add('is-page-slide-prep');
+      prevPageEl.style.top = `${leaveTop}px`;
+      prevPageEl.style.left = `${leaveLeft}px`;
+      prevPageEl.style.width = `${leaveWidth}px`;
+      if (prevPageId === 'logs') {
+        prevPageEl.style.height = `${leaveHeight}px`;
+      } else if (prevPageEl.style.height) {
+        prevPageEl.style.height = '';
+      }
+      const prevHeaderEl = prevPageEl.querySelector<HTMLElement>(':scope > .page-header');
+      if (prevHeaderEl && leaveHeaderOffset > 0.5) {
+        prevHeaderEl.style.transform = `translate3d(0, ${leaveHeaderOffset}px, 0)`;
+        activeLeavingHeader = prevHeaderEl;
+      } else {
+        activeLeavingHeader = null;
+      }
+      prevPageEl.classList.add(forward ? 'page-slide-leave-left' : 'page-slide-leave-right');
+      nextPageEl.classList.add(forward ? 'page-slide-from-right' : 'page-slide-from-left');
+      activeLeavingPage = prevPageEl;
+    }
+
+    if (pageChanged && mainEl) {
+      if (resolvedTarget === 'settings' && requestedSettingsSubpage !== undefined) {
+        if (prevScrollTop >= 1) mainEl.scrollTo({ top: 0, behavior: 'auto' });
+        mainEl.classList.remove('is-scrolled');
+        viewScrollPositions.set(getViewScrollKey('settings'), 0);
+      } else {
+        restoredScrollTop = restoreViewScrollPosition(getViewScrollKey(resolvedTarget), prevScrollTop);
+        const nextActiveScrollTop = resolvedTarget === 'logs' ? nextLogsScrollTop : restoredScrollTop;
+        mainEl.classList.toggle('is-scrolled', nextActiveScrollTop > 4);
+      }
+      if (!shouldSlide) {
+        window.dispatchEvent(new Event('bjut-page-scroll-sync'));
+      }
+    }
   }
-  if (target === 'logs' && logsDirty) renderFilteredLogs();
-  if (target === 'settings') void refreshPermissionHealth();
-  if (target === 'billing-center') {
+
+  if (shouldSlide && prevPageEl && nextPageEl && mainEl) {
+    // Close any open dropdown AFTER prevPageEl receives leaving geometry and slide classes
+    // so the closing morph tracks the sliding/scrolled trigger seamlessly.
+    CustomSelect.closeOpen();
+    const animTarget = (resolvedTarget === 'billing-center'
+      ? nextPageEl.querySelector<HTMLElement>(':scope > .page-header')
+      : nextPageEl) || nextPageEl;
+    let timer: number | null = null;
+    let rafId = 0;
+    const onAnimEnd = (event: AnimationEvent) => {
+      if (event.target !== animTarget) return;
+      if (event.animationName !== 'pageSlideFromRight' && event.animationName !== 'pageSlideFromLeft') return;
+      clearPageSlideState(true);
+    };
+    const releasePrep = () => {
+      rafId = 0;
+      if (activeTransitionSeq !== pageTransitionSeq) return;
+      mainEl.classList.remove('is-page-slide-prep');
+      animTarget.addEventListener('animationend', onAnimEnd);
+      timer = window.setTimeout(() => clearPageSlideState(true), 260);
+    };
+    if (matchedStage || wasTargetWarmed) {
+      releasePrep();
+    } else {
+      rafId = window.requestAnimationFrame(() => {
+        if (activeTransitionSeq !== pageTransitionSeq) return;
+        releasePrep();
+      });
+    }
+    cancelPageSlide = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (timer !== null) window.clearTimeout(timer);
+      animTarget.removeEventListener('animationend', onAnimEnd);
+    };
+  }
+
+  const runAfterPageSlide = (task: () => void) => {
+    if (shouldSlide) {
+      pendingPageTransitionTasks.push({ seq: activeTransitionSeq, run: task });
+    } else {
+      task();
+    }
+  };
+
+  if (pageChanged && shouldSlide) {
+    runAfterPageSlide(() => {
+      window.dispatchEvent(new Event('bjut-page-scroll-sync'));
+    });
+  }
+
+  if (resolvedTarget === 'settings' && requestedSettingsSubpage === undefined && pageChanged && shouldSlide) {
+    runAfterPageSlide(() => {
+      if (!activeSettingsSubpage) syncSettingsOverviewSummaries();
+    });
+  }
+
+  runAfterPageSlide(() => {
+    routerWorkbench?.onPage(resolvedTarget);
+  });
+  rechargeHours.setActive(resolvedTarget === 'billing-center' && activeBillingWorkbenchSection === 'recharge');
+  if (resolvedTarget === 'diagnostics') {
+    runAfterPageSlide(() => {
+      void Promise.all([refreshAccountHealth(), refreshCredentialStorageHealth()]);
+    });
+  }
+  if (resolvedTarget === 'logs') {
+    if (shouldSlide) {
+      runAfterPageSlide(() => {
+        if (document.getElementById('logs')?.classList.contains('active')) {
+          virtualLogs.setActive(true);
+          virtualLogs.syncScrollButton(true);
+          virtualLogs.syncScrubber();
+        }
+      });
+    } else {
+      virtualLogs.setActive(true);
+    }
+  } else {
+    virtualLogs.setActive(false);
+  }
+  if (resolvedTarget === 'settings') {
+    runAfterPageSlide(() => {
+      void refreshPermissionHealth();
+    });
+  }
+  if (resolvedTarget === 'billing-center') {
     activateBillingWorkbenchSection(activeBillingWorkbenchSection);
-    renderBillingCenter(billingCenterData ? billingOverviewToUserInfo(billingCenterData.overview) : null);
+    runAfterPageSlide(() => {
+      renderBillingCenter(billingCenterData ? billingOverviewToUserInfo(billingCenterData.overview) : null);
+    });
+  }
+  if (!syncNavEarly) {
+    syncLiquidNav({ animate: true });
   }
 }
 
 function handleAndroidBack() {
+  if (CustomSelect.closeOpen()) {
+    return true;
+  }
+  if (headerMenus?.handleBack()) {
+    return true;
+  }
   const visibleModal = document.querySelector<HTMLElement>('.image-captcha-overlay:not(.hidden)')
+    || document.querySelector<HTMLElement>('.config-qr-overlay:not(.hidden)')
     || document.querySelector<HTMLElement>('.modal-overlay:not(.hidden)');
   if (visibleModal) {
     const dismiss = visibleModal.querySelector<HTMLElement>([
+      '.basic-sheet-icon-btn.is-close',
       '.config-qr-close',
       '.config-transfer-dialog [data-cancel]',
       '.image-captcha-overlay:not(.hidden) [data-cancel]',
       '#billing-webvpn-modal [data-cancel]',
+      '.diagnostic-details-actions .btn-primary',
       '#btn-confirm-cancel',
       '#btn-alert-ok',
       '#btn-alipay-payment-close-icon',
+      '#btn-wechat-payment-close-icon',
       '#btn-password-prompt-cancel',
       '#btn-router-connect-cancel',
+      '#btn-cancel-network-profile',
+      '#btn-switch-account-cancel',
+      '#btn-list-manage-close',
+      '#router-admin-editor [data-cancel]',
       '#btn-cancel-add',
       '#btn-cancel-edit',
       '#btn-cancel-delete',
       '#btn-sec-cancel',
+      '#btn-update-cancel',
       '#btn-update-later',
     ].join(','));
     if (dismiss) {
@@ -2789,10 +4006,17 @@ function handleAndroidBack() {
       return true;
     }
   }
+  if (headerMenus?.isLogSearchOpen()) {
+    headerMenus.setLogSearchOpen(false);
+    return true;
+  }
   const activePage = document.querySelector<HTMLElement>('.page.active')?.id;
+  if (activePage === 'settings' && activeSettingsSubpage) {
+    openSettingsSubpage(null);
+    return true;
+  }
   if (activePage && activePage !== 'dashboard') {
     activatePage('dashboard');
-    document.querySelector<HTMLElement>('main')?.scrollTo({ top: 0, behavior: 'auto' });
     return true;
   }
   return false;
@@ -2806,7 +4030,12 @@ function setupNavigation() {
   navItems.forEach(item => {
     item.addEventListener('click', () => {
       const target = item.getAttribute('data-target');
-      if (target) activatePage(target);
+      if (!target) return;
+      if (target === 'settings' && document.getElementById('settings')?.classList.contains('active') && activeSettingsSubpage) {
+        openSettingsSubpage(null);
+        return;
+      }
+      activatePage(target);
     });
   });
   navPageLinks.forEach(link => {
@@ -2814,7 +4043,7 @@ function setupNavigation() {
       const target = link.dataset.navPageTarget;
       if (!target) return;
       if (target === 'billing-center') {
-        activateBillingWorkbenchSection('overview', true);
+        activateBillingWorkbenchSection('overview', false);
         activatePage(target, 'dashboard');
         if (!billingCenterData) void refreshBillingCenterData();
       } else {
@@ -2822,6 +4051,19 @@ function setupNavigation() {
       }
     });
   });
+  document.getElementById('btn-settings-back')?.addEventListener('click', () => {
+    openSettingsSubpage(null);
+  });
+  document.getElementById('settings-home')?.addEventListener('click', (event) => {
+    const item = (event.target as HTMLElement).closest<HTMLElement>('[data-settings-target]');
+    const target = item?.dataset.settingsTarget;
+    if (target) openSettingsSubpage(target);
+  });
+  setLiquidNavStageHandler({
+    stage: stageNavTargetPage,
+    clear: clearStagedNavPage,
+  });
+  setupLiquidNav();
 }
 
 // Event Listeners
@@ -2833,8 +4075,10 @@ function setupEventListeners() {
     try {
       localStorage.setItem('bjut_adaptive_network_checks', String(input.checked));
       await syncConfigToRust();
+      networkProgressView.markManualTrigger();
       await invoke('trigger_manual_check');
     } catch (error) {
+      networkProgressView.clearManualTrigger();
       localStorage.setItem('bjut_adaptive_network_checks', previous || 'true'); input.checked = previous !== 'false';
       log('网络', `保存自适应检测设置失败：${String(error)}`, 'error');
     } finally { input.disabled = false; }
@@ -2870,7 +4114,6 @@ function setupEventListeners() {
   });
   btnOpenBilling.addEventListener('click', () => {
     activatePage('billing-center', 'dashboard');
-    document.querySelector<HTMLElement>('main')?.scrollTo({ top: 0, behavior: 'auto' });
     if (!billingCenterData) void refreshBillingCenterData();
   });
   btnCloseBilling.addEventListener('click', () => activatePage('dashboard'));
@@ -2879,7 +4122,7 @@ function setupEventListeners() {
       if (button.closest('.nav-billing-tree')) {
         activatePage('billing-center', 'dashboard');
       }
-      activateBillingWorkbenchSection(button.dataset.billingSectionTarget || '', true);
+      activateBillingWorkbenchSection(button.dataset.billingSectionTarget || '', false);
       if(!billingCenterData && button.dataset.billingSectionTarget!=='upstreams')void refreshBillingCenterData();
     });
     button.addEventListener('keydown', event => {
@@ -2895,13 +4138,13 @@ function setupEventListeners() {
       const nextIndex = (index + (backwards ? -1 : 1) + groupButtons.length) % groupButtons.length;
       const nextButton = groupButtons[nextIndex];
       nextButton.focus();
-      activateBillingWorkbenchSection(nextButton.dataset.billingSectionTarget || '', true);
+      activateBillingWorkbenchSection(nextButton.dataset.billingSectionTarget || '', false);
     });
   });
   billingSectionShortcuts.forEach(button => {
     button.addEventListener('click', () => {
       const section = button.dataset.billingSectionShortcut || '';
-      activateBillingWorkbenchSection(section, true);
+      activateBillingWorkbenchSection(section, false);
       billingSectionNavButtons.find(item => (
         item.dataset.billingSectionTarget === section && item.offsetParent !== null
       ))?.focus();
@@ -3236,6 +4479,18 @@ function setupEventListeners() {
   });
   settingUsageAlerts.addEventListener('change', () => saveUsageAlertSetting(settingUsageAlerts.checked));
   settingAndroidNotifyUsageAlerts.addEventListener('change', () => saveUsageAlertSetting(settingAndroidNotifyUsageAlerts.checked));
+  settingAuthStack.addEventListener('change', async () => {
+    const previous = localStorage.getItem('bjut_auth_stack') || 'auto';
+    const next = settingAuthStack.value || 'auto';
+    localStorage.setItem('bjut_auth_stack', next);
+    try {
+      await syncConfigToRust();
+    } catch (error) {
+      localStorage.setItem('bjut_auth_stack', previous);
+      settingAuthStack.value = previous;
+      void customAlert(`认证地址族保存失败：${String(error)}`);
+    }
+  });
   settingVpnCompatibility.addEventListener('change', async () => {
     const value = settingVpnCompatibility.value || 'high';
     const previous = localStorage.getItem('bjut_vpn_compatibility') || 'high';
@@ -3256,6 +4511,7 @@ function setupEventListeners() {
       vpnMaximumRollbackTimer = null;
     }
     saveSetting('bjut_vpn_compatibility', value);
+    syncSettingsOverviewSummaries();
     const labels: Record<string, string> = {
       minimum: '最低兼容（HTTPS + 系统 DNS）',
       low: '较低兼容（HTTPS + 校园网 DNS）',
@@ -3321,24 +4577,12 @@ function setupEventListeners() {
   });
 
   btnClearLogs.addEventListener('click', () => {
-    if (logRenderFrame !== null) {
-      cancelAnimationFrame(logRenderFrame);
-      logRenderFrame = null;
-    }
-    logEntriesCache = [];
-    renderedLogLimit = IS_ANDROID ? ANDROID_LOG_RENDER_BATCH : Number.MAX_SAFE_INTEGER;
-    logFilterSignature = '';
-    renderFilteredLogs({ resetWindow: true });
+    virtualLogs.clear();
     if (window.__TAURI__) {
       invoke('clear_all_logs').catch(e => console.error(e));
     }
     window.AndroidBridge?.clearServiceLogs?.();
   });
-
-  logSearch.addEventListener('input', () => renderFilteredLogs({ resetWindow: true }));
-  logSessionFilter.addEventListener('change', () => renderFilteredLogs({ resetWindow: true }));
-  logLevelFilter.addEventListener('change', () => renderFilteredLogs({ resetWindow: true }));
-  getLogsScroller()?.addEventListener('scroll', loadOlderLogsNearTop, { passive: true });
 
   btnDiagnosticBundle.addEventListener('click', async () => {
     if (!window.__TAURI__) return;
@@ -3357,6 +4601,22 @@ function setupEventListeners() {
 
   btnExportLogs.addEventListener('click', async () => {
     try {
+      if (virtualLogs.getSourceMode() === 'router') {
+        const routerText = (virtualLogs.formatFilteredLogsText() || routerWorkbench?.logText() || '').trim();
+        if (!routerText) {
+          await customAlert('当前没有可导出的路由器日志。');
+          return;
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const blob = new Blob([routerText], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `BJUT-AL-router-logs-${stamp}.log`;
+        anchor.click();
+        URL.revokeObjectURL(url);
+        return;
+      }
       const androidBridge = window.AndroidBridge;
       if (window.__TAURI__ && androidBridge?.exportLogs) {
         const launched = Boolean(androidBridge.exportLogs());
@@ -3368,7 +4628,8 @@ function setupEventListeners() {
         await customAlert(`完整日志已导出到：\n${destination}`);
         return;
       }
-      const text = logsContent.textContent || '';
+      await virtualLogs.ensureLoaded();
+      const text = virtualLogs.formatFilteredLogsText();
       if (!text.trim()) {
         await customAlert('当前没有可导出的日志。');
         return;
@@ -3385,16 +4646,12 @@ function setupEventListeners() {
     }
   });
 
-  btnScrollLogs.addEventListener('click', () => {
-    if (logsDirty) renderFilteredLogs();
-    const scroller = getLogsScroller();
-    if (scroller) requestAnimationFrame(() => scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }));
-    else logsContent.scrollIntoView({ block: 'end', behavior: 'smooth' });
-  });
+  // Floating scroll-to-bottom FAB is managed by VirtualLogsController.
 
   settingAutoLogin.addEventListener('change', async (e) => {
     autoLoginEnabled = (e.target as HTMLInputElement).checked;
     saveSetting('bjut_auto_login', autoLoginEnabled.toString());
+    syncSettingsOverviewSummaries();
     log('设置', `自动登录已${autoLoginEnabled ? '开启' : '关闭'}`);
     
     if (window.__TAURI__) {
@@ -3513,12 +4770,12 @@ function setupEventListeners() {
   if (settingMoreOptions && dashboardOverrideOptions) {
     const isMoreOptionsEnabled = localStorage.getItem('bjut_more_options') === 'true';
     settingMoreOptions.checked = isMoreOptionsEnabled;
-    dashboardOverrideOptions.style.display = isMoreOptionsEnabled ? 'block' : 'none';
+    dashboardOverrideOptions.hidden = !isMoreOptionsEnabled;
     
     settingMoreOptions.addEventListener('change', (e) => {
       const enabled = (e.target as HTMLInputElement).checked;
       localStorage.setItem('bjut_more_options', enabled.toString());
-      dashboardOverrideOptions.style.display = enabled ? 'block' : 'none';
+      setVisible(dashboardOverrideOptions, enabled);
       log('设置', `更多控制台选项已${enabled ? '开启' : '关闭'}`);
     });
   }
@@ -3548,6 +4805,7 @@ function setupEventListeners() {
     localStorage.setItem('bjut_accent_color', accent);
     localStorage.setItem('bjut_color_mode', colorMode);
     applyAppearance(theme, accent, colorMode);
+    syncSettingsOverviewSummaries();
     try {
       await syncConfigToRust();
     } catch (error) {
@@ -3637,8 +4895,10 @@ function setupEventListeners() {
 
       if (window.__TAURI__) {
         try {
+          networkProgressView.markManualTrigger();
           await invoke('trigger_manual_check');
         } catch (err) {
+          networkProgressView.clearManualTrigger();
           console.error('Failed to trigger manual check in Rust:', err);
           isChecking = false;
           clearTimeout(safetyTimeout);
@@ -3646,8 +4906,10 @@ function setupEventListeners() {
         }
       } else {
         try {
+          networkProgressView.markManualTrigger();
           await checkNetwork();
         } finally {
+          networkProgressView.clearManualTrigger();
           isChecking = false;
           clearTimeout(safetyTimeout);
           if (btnIcon) btnIcon.style.animation = '';
@@ -3660,6 +4922,7 @@ function setupEventListeners() {
     settingUpdateChannel.addEventListener('change', (e) => {
       const channel = e.target.value;
       localStorage.setItem('bjut_update_channel', channel);
+      syncSettingsOverviewSummaries();
       log('设置', `更新通道已设置为 ${channel === 'release' ? '正式版' : '预览版'}`);
     });
   }
@@ -3720,65 +4983,42 @@ function setupEventListeners() {
           throw new Error('仅应用内支持自动更新');
         }
         const target = await invoke<UpdateTarget>('get_update_target');
-        let releases: GitHubRelease[];
+        const readManifest = (url: string) => invoke<OfficialUpdateManifest>('fetch_official_update_manifest', { url });
+        const includePrereleases = channel !== 'release';
+        let candidate;
         try {
-          const loaded = await loadGitHubReleases(10);
-          releases = loaded.releases;
+          const loaded = await loadGitHubReleases(20);
           if (loaded.warning) log('系统', loaded.warning, 'info');
+          candidate = await selectCompatibleUpdate(loaded.releases, target, includePrereleases, readManifest);
+          if (!candidate && !loaded.releases.some(release => !release.draft && !release.prerelease && selectUpdateAsset(release.assets, target))) {
+            candidate = await selectOfficialUpdate([], target, false, readManifest);
+          }
         } catch (apiError) {
-          const manifestUrl = channel === 'release'
-            ? 'https://github.com/key-zhzr/BJUT-Auto-Login/releases/latest/download/latest.json'
-            : `https://github.com/key-zhzr/BJUT-Auto-Login/releases/download/${encodeURIComponent(
-              await invoke<string>('fetch_latest_official_release_tag'),
-            )}/latest.json`;
-          const manifest = await invoke<OfficialUpdateManifest>('fetch_official_update_manifest', {
-            url: manifestUrl,
-          });
-          releases = [releaseFromOfficialManifest(manifest, target, manifestUrl)];
+          const tags = includePrereleases
+            ? await invoke<string[]>('fetch_official_release_tags').catch(() => [])
+            : [];
+          candidate = await selectOfficialUpdate(tags, target, includePrereleases, readManifest);
           log(
             '系统',
             `${String(apiError)}；已改用 GitHub 官方发布订阅和签名更新清单`,
             'info',
           );
         }
-        if (!Array.isArray(releases) || releases.length === 0) {
-          await customAlert('暂无更新版本发布');
-          log('系统', '检查更新完毕 (暂无发布版本)');
+        if (!candidate) {
+          await customAlert(`当前通道没有适用于此设备的更新。已安装 v${target.currentVersion}。`);
+          log('系统', `检查更新完毕，未找到适用于 ${target.platform}/${target.arch} 的新构建`);
           return;
         }
-
-        const targetReleases = releases.filter(release => !release.draft && (channel !== 'release' || !release.prerelease));
-        if (targetReleases.length === 0) {
-          await customAlert('暂无符合当前通道的更新版本');
-          log('系统', '检查更新完毕 (当前通道暂无新版本)');
-          return;
-        }
-
-        const latestRelease = targetReleases[0];
-        if (!isVersionNewer(target.currentVersion, latestRelease.tag_name)) {
-          await customAlert(`当前已是最新版本 (v${target.currentVersion})！`);
-          log('系统', `检查更新完毕，当前版本 v${target.currentVersion} 已是最新`);
-          return;
-        }
-
-        const asset = selectUpdateAsset(latestRelease.assets, target);
-        if (!asset) {
-          log('系统', `版本 ${latestRelease.tag_name} 未提供 ${target.platform}/${target.arch}/${target.format} 安装包`, 'error');
-          await customAlert(
-            `发现 ${latestRelease.tag_name}，但该版本没有适用于当前设备（${target.platform}/${target.arch}/${target.format}）的安装包。`,
-            '没有匹配的安装包',
-          );
-          return;
-        }
+        const { release: latestRelease, asset, update } = candidate;
         const signedManifest = latestRelease.assets.find(item => item.name === 'latest.json');
         if (target.platform !== 'android' && !signedManifest) {
           log('系统', `版本 ${latestRelease.tag_name} 缺少 Tauri 签名更新清单`, 'error');
         }
 
-        log('系统', `发现新版本: ${latestRelease.tag_name}，匹配安装包 ${asset.name}`, 'success');
+        log('系统', `发现${update.sameVersion ? '同版本新构建' : '新版本'} ${latestRelease.tag_name}，匹配安装包 ${asset.name}`, 'success');
         const installAvailable = target.platform === 'android'
           || (target.platform !== 'ios' && Boolean(signedManifest));
-        const choice = await showUpdateDialog(latestRelease, target, asset, { installAvailable });
+        const choice = await showUpdateDialog(latestRelease, target, asset, { installAvailable, ...update });
         if (!choice) return;
         if (choice === 'browser') {
           await openUrl(asset.browser_download_url);
@@ -3831,13 +5071,13 @@ function setupEventListeners() {
         if (!window.__TAURI__) throw new Error('仅应用内支持识别当前设备安装包');
         const target = await invoke<UpdateTarget>('get_update_target');
         const currentTag = target.currentVersion.replace(/^v/i, '');
-        const manifestUrl = `https://github.com/key-zhzr/BJUT-Auto-Login/releases/download/v${encodeURIComponent(currentTag)}/latest.json`;
+        const manifestUrl = officialReleaseManifestUrl(currentTag);
         const manifest = await invoke<OfficialUpdateManifest>('fetch_official_update_manifest', {
           url: manifestUrl,
         });
-        const release = releaseFromOfficialManifest(manifest, target, manifestUrl);
-        if (release.tag_name.replace(/^v/i, '') !== currentTag) {
-          throw new Error(`官方更新清单版本 ${release.tag_name} 与当前版本 v${currentTag} 不一致`);
+        const release = releaseFromOfficialManifest(manifest, target);
+        if (manifest.version.replace(/^v/i, '') !== currentTag) {
+          throw new Error(`官方更新清单版本 ${manifest.version} 与当前版本 v${currentTag} 不一致`);
         }
         const asset = selectUpdateAsset(release.assets, target);
         if (!asset) {
@@ -3849,6 +5089,7 @@ function setupEventListeners() {
         const choice = await showUpdateDialog(release, target, asset, {
           reinstall: true,
           installAvailable,
+          buildTimestamp: manifest.build_timestamp,
         });
         if (!choice) return;
         if (choice === 'browser') {
@@ -4542,12 +5783,14 @@ function setupEventListeners() {
 }
 
 // Logging
-function log(module: string, message: string, type: 'info' | 'error' | 'success' | 'debug' = 'info') {
+function log(module: string, message: string, type: LogLevel | 'success' = 'info') {
   if (window.__TAURI__) {
     invoke('log_from_js', { module, message, logType: type }).catch(() => {});
     return;
   }
-  renderLogEntry(module, message, type);
+  if (logLevelAllows(localStorage.getItem('bjut_log_level'), type)) {
+    virtualLogs.append({ module, message, type });
+  }
 }
 
 // Accounts
@@ -4583,17 +5826,17 @@ function renderAccounts() {
         </div>
         <div class="account-mobile-actions">
           <button class="btn-icon action-edit" data-index="${index}" title="编辑"><i data-lucide="edit-2"></i></button>
-          <button class="btn-icon action-default" style="${acc.isDefault ? 'color: var(--text-muted); cursor: not-allowed; opacity: 0.5;' : ''}" data-index="${index}" title="${acc.isDefault ? '已置顶' : '设为默认 (置顶)'}" ${acc.isDefault ? 'disabled' : ''}><i data-lucide="arrow-up-circle"></i></button>
+          <button class="btn-icon action-default" data-index="${index}" title="${acc.isDefault ? '已置顶' : '设为默认 (置顶)'}" ${acc.isDefault ? 'disabled' : ''}><i data-lucide="arrow-up-circle"></i></button>
         </div>
       </div>
       <div class="account-right">
         <div class="account-password">
           <span class="password-text${acc.hasPassword ? '' : ' password-missing'}" style="font-family: monospace; font-size: 0.9rem; color: var(--text-muted); display: inline-block; width: 7.5em; text-align: left;"></span>
-          <button class="btn-icon action-toggle-password hide-password" style="padding: 0.2rem;" data-index="${index}" title="临时显示密码"${acc.hasPassword ? '' : ' disabled'}><i data-lucide="eye"></i></button>
+          <button class="btn-icon action-toggle-password hide-password" data-index="${index}" title="临时显示密码"${acc.hasPassword ? '' : ' disabled'}><i data-lucide="eye"></i></button>
         </div>
         <div class="account-desktop-actions">
           <button class="btn-icon action-edit" data-index="${index}" title="编辑"><i data-lucide="edit-2"></i></button>
-          <button class="btn-icon action-default" style="${acc.isDefault ? 'color: var(--text-muted); cursor: not-allowed; opacity: 0.5;' : ''}" data-index="${index}" title="${acc.isDefault ? '已置顶' : '设为默认 (置顶)'}" ${acc.isDefault ? 'disabled' : ''}><i data-lucide="arrow-up-circle"></i></button>
+          <button class="btn-icon action-default" data-index="${index}" title="${acc.isDefault ? '已置顶' : '设为默认 (置顶)'}" ${acc.isDefault ? 'disabled' : ''}><i data-lucide="arrow-up-circle"></i></button>
         </div>
         <button class="btn-icon danger action-delete" data-index="${index}" title="删除"><i data-lucide="trash-2"></i></button>
       </div>
@@ -4779,6 +6022,7 @@ function applyBillingSource(source: BillingSource) {
   const router = source === 'router';
   document.querySelectorAll<HTMLElement>('[data-router-billing-only]').forEach(element=>element.hidden=!router);
   if(!router && activeBillingWorkbenchSection==='upstreams')activateBillingWorkbenchSection('overview');
+  requestAnimationFrame(() => syncLiquidNav({ animate: false }));
   const bridge = getRouterBillingBridge();
   const webvpn = document.getElementById('btn-billing-webvpn') as HTMLButtonElement | null;
   const direct = document.getElementById('btn-billing-direct') as HTMLButtonElement | null;
@@ -4800,9 +6044,11 @@ function applyBillingSource(source: BillingSource) {
   updateBillingAccountOptions();
   resetBillingCenterForSelectedAccount();
   if (router) billingCenterAccount.textContent = '--';
-  billingCenterSubtitle.textContent = router && activeBillingWorkbenchSection === 'recharge'
-    ? '路由器计费不包含充值'
-    : billingWorkbenchSectionSubtitles[activeBillingWorkbenchSection];
+  if (billingCenterSubtitle) {
+    billingCenterSubtitle.textContent = router && activeBillingWorkbenchSection === 'recharge'
+      ? '路由器计费不包含充值'
+      : billingWorkbenchSectionSubtitles[activeBillingWorkbenchSection];
+  }
   billingCenterMessage.textContent = router ? '正在读取路由器计费数据…' : '正在读取当前账号的计费数据…';
   syncBillingCenterMessageVisibility();
   if (router && bridge) billingAccountSelect.setValue(bridge.currentAccount());
@@ -5509,9 +6755,14 @@ function billingPackageOptionIsCurrent(
   option: BillingPackageOption,
   service: BillingServiceState,
 ): boolean {
-  return option.id === service.currentPackageId
-    || (!service.currentPackageId
-      && normalizedPackageName(option.name) === normalizedPackageName(service.currentPackage));
+  return option.id === (service.currentPackageId || uniquelyNamedBillingPackage(service, service.currentPackage)?.id);
+}
+
+function uniquelyNamedBillingPackage(service: BillingServiceState, name: string | null | undefined) {
+  const key = normalizedPackageName(name);
+  if (!key) return undefined;
+  const matches = service.packageOptions.filter(option => normalizedPackageName(option.name) === key);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function updateBillingPackageActionButton() {
@@ -5543,32 +6794,18 @@ function renderBillingService(data: BillingCenterData) {
   btnBillingReopenNow.disabled = !service.canReopenNow;
   btnBillingConsumeLimit.disabled = false;
 
-  const currentName = service.currentPackage || '';
-  const currentId = service.currentPackageId || '';
-  const scheduledName = service.scheduledPackage || '';
-  const scheduledId = service.scheduledPackageId || '';
-  const scheduledMatchesCurrent = service.packageScheduled && (
-    (Boolean(scheduledId) && Boolean(currentId) && scheduledId === currentId)
-    || (Boolean(normalizedPackageName(scheduledName))
-      && Boolean(normalizedPackageName(currentName))
-      && normalizedPackageName(scheduledName) === normalizedPackageName(currentName))
-  );
+  const currentId = service.currentPackageId || uniquelyNamedBillingPackage(service, service.currentPackage)?.id || '';
+  const scheduledId = service.scheduledPackageId || uniquelyNamedBillingPackage(service, service.scheduledPackage)?.id || '';
+  const scheduledMatchesCurrent = Boolean(currentId) && currentId === scheduledId;
   const hasDistinctReservation = service.packageScheduled && !scheduledMatchesCurrent;
   hasDistinctBillingPackageReservation = hasDistinctReservation;
-  effectiveNextBillingPackageName = hasDistinctReservation
-    ? scheduledName
-    : currentName;
-  const nextOption = service.packageOptions.find(option => (
-    (Boolean(scheduledId) && option.id === scheduledId)
-    || (Boolean(normalizedPackageName(effectiveNextBillingPackageName))
-      && normalizedPackageName(option.name) === normalizedPackageName(effectiveNextBillingPackageName))
-  ));
-  effectiveNextBillingPackageId = hasDistinctReservation
-    ? (scheduledId || nextOption?.id || '')
-    : currentId;
+  effectiveNextBillingPackageId = hasDistinctReservation ? scheduledId : currentId;
   selectedBillingPackageId = effectiveNextBillingPackageId;
   btnBillingCancelPackage.hidden = !hasDistinctReservation;
   btnBillingCancelPackage.disabled = !hasDistinctReservation;
+  if (hasDistinctReservation && !scheduledId && service.scheduledPackage) {
+    billingServiceReason.textContent += ` 下期预约：${service.scheduledPackage}。`;
+  }
 
   if (service.packageOptions.length === 0) {
     billingPackageOptions.replaceChildren(createBillingEmpty('当前没有可预约套餐'));
@@ -5581,9 +6818,7 @@ function renderBillingService(data: BillingCenterData) {
       button.className = 'billing-package-option';
       button.dataset.packageId = option.id;
       const isCurrent = billingPackageOptionIsCurrent(option, service);
-      const isNext = effectiveNextBillingPackageId
-        ? option.id === effectiveNextBillingPackageId
-        : normalizedPackageName(option.name) === normalizedPackageName(effectiveNextBillingPackageName);
+      const isNext = option.id === effectiveNextBillingPackageId;
       button.classList.toggle('selected', isNext);
       button.setAttribute('aria-pressed', String(isNext));
       const name = document.createElement('strong');
@@ -5724,7 +6959,6 @@ function resetBillingCenterForSelectedAccount() {
   btnBillingPackage.disabled = true;
   selectedBillingPackageId = '';
   effectiveNextBillingPackageId = '';
-  effectiveNextBillingPackageName = '';
   hasDistinctBillingPackageReservation = false;
   btnBillingPackage.textContent = '确认预约套餐';
   btnBillingCancelPackage.hidden = true;
@@ -6136,20 +7370,6 @@ function parseBillingTenThousandths(value: string): number | null {
   return negative ? -scaled : scaled;
 }
 
-function packageMonthlyFeeTenThousandths(
-  packageName: string | null | undefined,
-  packageDescription: string | null | undefined,
-): number | null {
-  const name = (packageName || '').trim();
-  const description = (packageDescription || '').trim();
-  const nameMatch = name.match(/(\d+(?:\.\d{1,2})?)\s*元(?:套餐|资费)/);
-  const descriptionMatch = description.match(/每月\s*(\d+(?:\.\d{1,2})?)\s*元/);
-  const explicit = nameMatch?.[1] || descriptionMatch?.[1];
-  if (explicit) return parseBillingTenThousandths(explicit);
-  if (/免费/.test(`${name} ${description}`) && /套餐|每月/.test(`${name} ${description}`)) return 0;
-  return null;
-}
-
 function selectedRechargeTargetAccount(): string {
   return billingRechargeTargetAccountSelect.value === '__custom__'
     ? billingRechargeAccount.value.trim()
@@ -6166,21 +7386,12 @@ function topUpPackageSuggestion(): {
   const payer = selectedRechargePayerAccount();
   const target = selectedRechargeTargetAccount();
   if (payer !== portalInfo.account || target !== portalInfo.account) return null;
-  if (billingCenterData && billingCenterData.account !== portalInfo.account) return null;
-
-  const packageName = effectiveNextBillingPackageName
-    || billingCenterData?.service.currentPackage
-    || portalInfo.package
-    || '';
-  const packageOption = billingCenterData?.service.packageOptions.find(option =>
-    option.id === effectiveNextBillingPackageId
-    || normalizedPackageName(option.name) === normalizedPackageName(packageName));
-  const fee = packageMonthlyFeeTenThousandths(
-    packageName,
-    packageOption?.description || billingCenterData?.service.packageDetail || portalInfo.packageDetail,
-  );
+  if (billingCenterData?.account !== portalInfo.account) return null;
+  const service = billingCenterData.service;
+  const packageName = (service.packageScheduled ? service.scheduledPackage : service.currentPackage) || '';
+  const fee = service.renewalMonthlyFeeTenThousandths;
   const balance = parseBillingTenThousandths(portalInfo.balance);
-  if (fee === null || balance === null) return null;
+  if (typeof fee !== 'number' || !Number.isSafeInteger(fee) || fee < 0 || balance === null) return null;
   const shortfall = fee - balance;
   if (shortfall <= 0) return { amount: '0.00', packageName, alreadyCovered: true };
   const cents = Math.floor((shortfall + 99) / 100);
