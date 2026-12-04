@@ -40,7 +40,10 @@ test('LuCI six-page regression suite and PushPlus diagnostic states', async ({ p
   await page.locator('#luci-modal').getByRole('button',{name:'开启统计',exact:true}).click();
   await expect(traffic.locator('.traffic-content')).toBeVisible();
   await expect(traffic.locator('.traffic-line')).toHaveCount(1);
-  await traffic.getByLabel('时间范围',{exact:true}).selectOption('3600');
+  await expect(traffic.getByLabel('流量显示',{exact:true})).toHaveValue('monthly');
+  const range = traffic.getByLabel('时间范围',{exact:true});
+  await expect(range.locator('option').filter({hasText:/^(今日|本周|本月)$/})).toHaveText(['今日','本周','本月']);
+  await range.selectOption('3600');
   await traffic.getByLabel('曲线',{exact:true}).selectOption('interfaces');
   await expect(traffic.locator('.traffic-line')).toHaveCount(2);
   await traffic.locator('.traffic-interfaces').getByText('lan4',{exact:true}).click();
@@ -61,8 +64,14 @@ test('LuCI six-page regression suite and PushPlus diagnostic states', async ({ p
   await expect(traffic.getByLabel('流量显示',{exact:true})).toHaveValue('monthly');
   await traffic.locator('.traffic-plot').scrollIntoViewIfNeeded();
   const plot=await traffic.locator('.traffic-plot').boundingBox();
+  const times = traffic.locator('.traffic-plot text.traffic-axis[y="263"]');
+  const firstTime = await times.first().textContent();
   await page.mouse.move(plot.x+plot.width*.5,plot.y+plot.height*.5);await page.mouse.wheel(0,-300);
-  await expect(traffic.getByLabel('开始时间',{exact:true})).toBeVisible();
+  await expect(times.first()).not.toHaveText(firstTime);
+  await expect(range).toHaveValue('3600');
+  await expect(traffic.getByLabel('开始时间',{exact:true})).toBeHidden();
+  await page.mouse.move(plot.x+plot.width*.5,plot.y>1?plot.y-1:plot.y+plot.height+1);
+  await expect(times.first()).toHaveText(firstTime);
   await traffic.getByRole('button',{name:'暂停统计',exact:true}).click();
   await page.locator('#luci-modal').getByRole('button',{name:'暂停统计',exact:true}).click();
   await expect(traffic.locator('.traffic-content')).toBeHidden();

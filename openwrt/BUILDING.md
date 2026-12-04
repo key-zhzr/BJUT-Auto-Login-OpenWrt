@@ -40,7 +40,7 @@ OpenWrt 24.10.8 没有官方 IPQ60xx SDK，因此该平台不生成 IPK；选择
 
 ## 发布版本
 
-更新两个包的 `PKG_VERSION`，保持一致，再推送 `openwrt-v<版本号>` 标签。例如当前版本对应 `openwrt-v0.1.6`。
+发布同一 App 版本的新路由包时，同时更新两个包的 `PKG_RELEASE`，再推送带修订号的标签。当前源码对应 `openwrt-v0.1.6-r39`。
 
 标签触发全部 19 项编译。仅在离线检查、全部 SDK 编译、两个包的完整性及校验和核对均通过后，才上传安装包并发布 GitHub Release。Release 包含可直接下载的 IPK/APK、`builds.json` 和 `SHA256SUMS`。已经公开发布的版本不会被重复构建覆盖；修改后使用新版本标签。
 
@@ -78,7 +78,7 @@ opkg --force-downgrade install /tmp/openwrt-*__luci-app-bjut-autologin_0.1.6-*.i
 
 APK 仍使用对应固件的包管理器安装。安装后执行 `bjut-autologin version`，应显示 `0.1.6`；LuCI 包也使用相同版本。
 
-当前源码修订号为 30，SDK 生成的安装包标记为 `0.1.6-r30`。从对应提交的 Actions 附件下载，不覆盖此前 Release。更新后执行 `/etc/init.d/bjut-autologin restart`，使常驻服务加载新的逻辑。
+当前源码修订号为 39，SDK 生成的安装包标记为 `0.1.6-r39`。手动构建的产物可从对应提交的 Actions 附件下载。更新后执行 `/etc/init.d/bjut-autologin restart`，使常驻服务加载新的逻辑。
 
 r29 修复探测进程退出并减少频繁页面查询的开销；保留流量历史及现有配置。原生读取器依赖固件软件源的 `libjson-c`，由包管理器处理依赖。App 协作接口不变。更新后若浏览器仍显示旧界面，请强制刷新页面。
 
