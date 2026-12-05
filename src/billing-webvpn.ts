@@ -24,6 +24,7 @@ export function loginBillingWebVpn(accounts: {user:string;label:string}[], prefe
     const submit=overlay.querySelector<HTMLButtonElement>('[type="submit"]')!;
     const send=overlay.querySelector<HTMLButtonElement>('[data-send]')!;
     const restart=overlay.querySelector<HTMLButtonElement>('[data-restart]')!;
+    const smsFields=overlay.querySelector<HTMLElement>('.webvpn-sms')!;
     const status=overlay.querySelector<HTMLElement>('[data-status]')!;
     const error=overlay.querySelector<HTMLElement>('.transfer-error')!;
     let challengeId='';let busy=false;let closed=false;let resendAt=0;
@@ -38,11 +39,11 @@ export function loginBillingWebVpn(accounts: {user:string;label:string}[], prefe
       if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)done();
       else void Promise.race([animations.length?Promise.allSettled(animations.map(a=>a.finished)):timeout,timeout]).then(done);
     };
-    const accept=(result:LoginStatus)=>{
+    const accept=async(result:LoginStatus)=>{
       if(closed){if(result.challengeId)void invoke('cancel_billing_webvpn',{challengeId:result.challengeId}).catch(()=>{});return;}
       challengeId=result.challengeId||'';status.textContent=result.message;
       if(result.stage==='ready'){finish(accountSelect.value);return;}
-      overlay.querySelector<HTMLElement>('.webvpn-sms')!.hidden=false;
+      smsFields.hidden=false;
       code.required=true;restart.hidden=false;submit.textContent='验证并继续';code.focus();
     };
     const request=async(resend=false)=>{
@@ -56,7 +57,7 @@ export function loginBillingWebVpn(accounts: {user:string;label:string}[], prefe
           ?await invoke<LoginStatus>('verify_billing_webvpn',{challengeId,token:code.value,resend})
           :await invoke<LoginStatus>('begin_billing_webvpn',{accountUser:accountSelect.value});
         if(resend)resendAt=Date.now()+60000;
-        accept(result);
+        await accept(result);
       } catch(reason){if(!closed){error.textContent=String(reason);status.textContent='请检查后重试。';}}
       finally{busy=false;submit.disabled=false;send.disabled=Date.now()<resendAt;restart.disabled=false;accountSelect.setDisabled(Boolean(challengeId));}
     };
@@ -67,7 +68,7 @@ export function loginBillingWebVpn(accounts: {user:string;label:string}[], prefe
     restart.addEventListener('click',()=>{
       if(busy)return;
       if(challengeId)void invoke('cancel_billing_webvpn',{challengeId}).catch(()=>{});
-      challengeId='';code.value='';code.required=false;overlay.querySelector<HTMLElement>('.webvpn-sms')!.hidden=true;
+      challengeId='';code.value='';code.required=false;smsFields.hidden=true;
       restart.hidden=true;accountSelect.setDisabled(false);submit.textContent='继续';error.textContent='';status.textContent='使用账号管理中保存的密码。';
     });
     requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!closed){overlay.classList.remove('hidden');overlay.querySelector<HTMLElement>('.custom-select-trigger')?.focus();}}));
