@@ -1,16 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
 import { CustomSelect } from './custom-select';
 import { animateResize } from './layout-motion';
-import { type AccountUsage, type DailyUsage, type UsageReport, type UsageScope } from './device-usage-model';
+import { type AccountUsage, type DailyUsage, type UsageLoadProgress, type UsageReport, type UsageScope } from './device-usage-model';
 import { UsageChart, type UsageSelect } from './usage-chart';
 import { presentationDialog } from './presentation-dialog';
 import './usage-chart.css';
 function confirmUsage(enabled:boolean):Promise<boolean>{
     return new Promise(resolve=>{const {form,close}=presentationDialog('usage-confirm-dialog',enabled?'开启流量统计':'暂停流量统计');let accepted=false;
         const text=document.createElement('p');text.textContent=enabled?'按设置中的统计范围记录设备下载量。是否开启？':'暂停采集，已有历史会保留。是否继续？';
+        const scrollBody=document.createElement('div');scrollBody.className='modal-scroll-body';scrollBody.append(text);
         const actions=document.createElement('div');actions.className='modal-actions';
-        for(const [label,yes] of [['取消',false],[enabled?'开启统计':'暂停统计',true]] as const){const button=document.createElement('button');button.type='button';button.className=yes?'btn btn-primary':'btn btn-secondary';button.textContent=label;button.onclick=()=>{accepted=yes;close();};actions.append(button);}
-        form.addEventListener('presentation-close',()=>resolve(accepted),{once:true});form.append(text,actions);
+        for(const [label,yes] of [['取消',false],[enabled?'开启统计':'暂停统计',true]] as const){const button=document.createElement('button');button.type='button';button.className=yes?'btn btn-primary':'btn btn-secondary';button.textContent=label;if(!yes)button.setAttribute('data-cancel','');button.onclick=()=>{accepted=yes;close();};actions.append(button);}
+        form.addEventListener('presentation-close',()=>resolve(accepted),{once:true});form.append(scrollBody,actions);
     });
 }
 let sequence = 0;
@@ -26,7 +27,7 @@ export class DeviceUsageView {
             windowChanged,
             select: (label, choices, change): UsageSelect => {
                 const wrapper = document.createElement('div'); wrapper.className = 'custom-select'; wrapper.id = `usage-select-${++sequence}`; wrapper.setAttribute('aria-label', label);
-                wrapper.innerHTML = '<div class="custom-select-trigger"><span></span><span aria-hidden="true">⌄</span></div><div class="custom-select-options"></div>';
+                wrapper.innerHTML = '<div class="custom-select-trigger"><span></span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div><div class="custom-select-options"></div>';
                 // Attach before the existing menu constructor resolves its ID.
                 root.append(wrapper);
                 const select = new CustomSelect(wrapper.id); select.setOptions(choices); select.addEventListener('change', event => change(event.target.value));
@@ -40,12 +41,18 @@ export class DeviceUsageView {
                 const destination = await invoke<string>('export_billing_csv', {kind: 'usage', csv});
                 if (window.AndroidBridge?.shareExportFile) {window.AndroidBridge.shareExportFile(destination, '流量统计'); return;}
                 const {form, close} = presentationDialog('usage-export-dialog', '已导出');
+                const scrollBody = document.createElement('div'); scrollBody.className = 'modal-scroll-body';
                 const path = document.createElement('p'); path.textContent = destination;
-                const done = document.createElement('button'); done.type = 'button'; done.className = 'btn btn-primary'; done.textContent = '完成'; done.onclick = close; form.append(path, done);
+                scrollBody.append(path);
+                const actions = document.createElement('div'); actions.className = 'modal-actions';
+                const done = document.createElement('button'); done.type = 'button'; done.className = 'btn btn-primary'; done.setAttribute('data-cancel', ''); done.textContent = '完成'; done.onclick = close;
+                actions.append(done);
+                form.append(scrollBody, actions);
             },
         });
     }
     update(data: UsageReport) {this.chart.update(data);}
+    showLoading(progress: UsageLoadProgress | null) {this.chart.showLoading(progress);}
     query(){return this.chart.query();}
     render(accounts: AccountUsage[], message = '', history: DailyUsage[] = []) {this.chart.update({enabled: false, scope: 'local', accounts, history, series: []}, message);}
     showError(message: string) {this.chart.showError(message);}

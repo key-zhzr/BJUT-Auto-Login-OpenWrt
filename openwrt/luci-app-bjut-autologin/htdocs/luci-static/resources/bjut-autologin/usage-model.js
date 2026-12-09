@@ -74,7 +74,9 @@ class RouterUsageReader {
         if (!active())
             return null;
         requireUsageReport(summary);
-        if (!summary.enabled) {
+        const hasHistory = summary.accounts.length > 0 || summary.history.length > 0
+            || summary.series.length > 0 || (summary.switches?.length ?? 0) > 0;
+        if (!summary.enabled && !hasHistory) {
             this.clear();
             return summary;
         }
@@ -99,7 +101,7 @@ class RouterUsageReader {
                 return right ? left.concat(right) : null;
             }
             requireUsageReport(page);
-            if (!page.enabled || page.scope !== summary.scope)
+            if (page.enabled !== summary.enabled || page.scope !== summary.scope)
                 return null;
             if (compact && (page.part !== 'compact' || typeof page.timeline?.rows !== 'string'
                 || page.timeline.resolution !== window.resolution || !Number.isSafeInteger(page.timeline.base)
@@ -546,7 +548,9 @@ class UsageChart {
         this.plot.onblur = () => this.hidePoint();
         this.plot.addEventListener('wheel', event => {
             const last = this.chart.times.length - 1;
-            if (!this.data.enabled || last < 2 || event.deltaY === 0)
+            const hasHistory = this.data.accounts.length > 0 || this.data.history.length > 0
+                || this.data.series.length > 0 || (this.data.switches?.length ?? 0) > 0;
+            if ((!this.data.enabled && !hasHistory) || last < 2 || event.deltaY === 0)
                 return;
             event.preventDefault();
             const bounds = this.plot.getBoundingClientRect();
@@ -655,7 +659,14 @@ class UsageChart {
     update(data, message = '') {
         const scoped = normalizeUsageReport(data);
         const next = { ...scoped, enabled: data.enabled === true, scope: data.scope === 'all' ? 'all' : 'local', accounts: scoped.accounts, history: scoped.history, series: scoped.series };
-        this.status.textContent = message || (next.enabled ? `计费下载量 · 每分钟更新 · 采集${next.scope === 'local' ? this.scopeLocal.textContent : '全部在线设备'}` : '流量统计未开启，可手动开启。');
+        const hasHistory = data.accounts.length > 0 || data.history.length > 0
+            || data.series.length > 0 || (data.switches?.length ?? 0) > 0;
+        const canView = next.enabled || hasHistory;
+        this.status.textContent = message || (next.enabled
+            ? `计费下载量 · 每分钟更新 · 采集${next.scope === 'local' ? this.scopeLocal.textContent : '全部在线设备'}`
+            : hasHistory
+                ? `统计已暂停 · 正在查看已有历史数据（原采集${next.scope === 'local' ? this.scopeLocal.textContent : '全部在线设备'}）`
+                : '流量统计未开启，可手动开启。');
         const calendarStart = this.calendarRange ? this.selectedWindow().start : null;
         const stamp = JSON.stringify([next.enabled, next.scope, next.accounts, next.history, next.switches, message, calendarStart]);
         if (stamp === this.stamp && next.series.length === this.data.series.length &&
@@ -666,11 +677,11 @@ class UsageChart {
         this.enabled.textContent = next.enabled ? '暂停统计' : '开启统计';
         this.enabled.setAttribute('aria-pressed', String(next.enabled));
         this.resize(this.root, () => {
-            this.content.hidden = !next.enabled;
+            this.content.hidden = !canView;
             for (const [button, scope] of [[this.scopeLocal, 'local'], [this.scopeAll, 'all']]) {
                 button.setAttribute('aria-pressed', String(this.viewScope === scope));
             }
-            if (!next.enabled) {
+            if (!canView) {
                 this.clearZoom();
                 return;
             }

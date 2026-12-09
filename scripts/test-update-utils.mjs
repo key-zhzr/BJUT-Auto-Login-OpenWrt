@@ -21,10 +21,14 @@ assert.deepEqual(routerBillingSummary([
 assert.equal(routerBillingSummary([routerJob({state:'ready',account:'one',totalFlow:'-1',remainingFlow:'unlimited'})]).totalFlow,null);
 console.log('Router counters and deduplicated billing regression cases passed');
 
-const { isVersionNewer } = await import('../src/update-utils.ts');
+const { compareVersions } = await import('../src/update-utils.ts');
 const {
+  getReleaseUpdate,
   loadGitHubReleases,
+  officialReleaseManifestUrl,
   releaseFromOfficialManifest,
+  selectCompatibleUpdate,
+  selectOfficialUpdate,
 } = await import('../src/update-source.ts');
 const {
   buildWechatPaymentRelayUrl,
@@ -54,7 +58,7 @@ const cases = [
 
 for (const [current, latest, expected] of cases) {
   assert.equal(
-    isVersionNewer(current, latest),
+    compareVersions(current, latest) === -1,
     expected,
     `${current} -> ${latest}`,
   );
@@ -138,21 +142,86 @@ const syntheticRelease = releaseFromOfficialManifest({
   arch: 'arm64',
   format: 'apk',
   currentVersion: '0.1.5',
-}, 'https://github.com/key-zhzr/BJUT-Auto-Login/releases/latest/download/latest.json');
+});
 assert.equal(syntheticRelease.tag_name, 'v0.1.6');
 assert.equal(syntheticRelease.assets[0].name, 'BJUT-Auto-Login_0.1.6_Android_arm64.apk');
 assert.equal(syntheticRelease.assets[1].name, 'latest.json');
+assert.equal(syntheticRelease.assets[1].browser_download_url, 'https://github.com/key-zhzr/BJUT-Auto-Login/releases/download/v0.1.6/latest.json');
 assert.equal(syntheticRelease.assets[0].size, 0); // Legacy manifests need a header lookup.
 const manifestAsset = syntheticRelease.assets[0];
 const fromSizedManifest = (asset) => releaseFromOfficialManifest({
   version: '0.1.6', platforms: {}, assets: [asset],
-}, { platform: 'android', arch: 'arm64', format: 'apk', currentVersion: '0.1.5' }, 'https://github.com/key-zhzr/BJUT-Auto-Login/releases/latest/download/latest.json').assets[0].size;
+}, { platform: 'android', arch: 'arm64', format: 'apk', currentVersion: '0.1.5' }).assets.find(item => item.name.endsWith('.apk'))?.size ?? 0;
 assert.equal(fromSizedManifest({ ...manifestAsset, size: 12_345_678 }), 12_345_678);
 assert.equal(fromSizedManifest({ ...manifestAsset, size: -1 }), 0);
 assert.equal(fromSizedManifest({ ...manifestAsset, size: '12345678' }), 0);
 assert.equal(fromSizedManifest({ ...manifestAsset, size: 12_345_678, name: 'different.apk' }), 0);
 assert.equal(fromSizedManifest({ ...manifestAsset, size: 12_345_678, browser_download_url: 'https://example.com/package.apk' }), 0);
 console.log('GitHub release fallback regression cases passed');
+
+const installed = {
+  platform: 'android', arch: 'arm64', format: 'apk', currentVersion: '0.1.6',
+  currentBuildTimestamp: 1_794_931_200,
+};
+const fixtures = { ...releaseFixture, assets: syntheticRelease.assets };
+const older = () => { throw new Error('Older releases should not fetch a manifest'); };
+assert.equal(await getReleaseUpdate({ ...fixtures, tag_name: 'v0.1.5' }, installed, older), null);
+assert.equal(await getReleaseUpdate({ ...fixtures, tag_name: 'invalid' }, installed, older), null);
+const officialManifest = build_timestamp => ({ version: '0.1.6', build_timestamp, platforms: {} });
+assert.deepEqual(await getReleaseUpdate({ ...fixtures, tag_name: 'v0.1.7' }, installed, older, {
+  ...officialManifest(installed.currentBuildTimestamp - 1), version: '0.1.7',
+}), { sameVersion: false, buildTimestamp: installed.currentBuildTimestamp - 1 });
+assert.deepEqual(await getReleaseUpdate({ ...fixtures, tag_name: 'v0.1.7' }, installed, older), {
+  sameVersion: false, buildTimestamp: undefined,
+});
+assert.equal(await getReleaseUpdate(fixtures, { ...installed, currentBuildTimestamp: undefined }, older), null);
+assert.equal(await getReleaseUpdate(releaseFixture, installed, older), null);
+assert.equal(await getReleaseUpdate(fixtures, installed, older, {
+  ...officialManifest(undefined), pub_date: '2026-11-20T00:00:00Z',
+}), null);
+for (const stamp of [installed.currentBuildTimestamp - 1, installed.currentBuildTimestamp, '1794931260', 0, 1e13]) {
+  assert.equal(await getReleaseUpdate(fixtures, installed, older, officialManifest(stamp)), null);
+}
+assert.deepEqual(await getReleaseUpdate(fixtures, installed, async url => {
+  assert.equal(url, syntheticRelease.assets[1].browser_download_url);
+  return officialManifest(installed.currentBuildTimestamp + 1);
+}), { sameVersion: true, buildTimestamp: installed.currentBuildTimestamp + 1 });
+await assert.rejects(getReleaseUpdate(fixtures, installed, older, {
+  ...officialManifest(installed.currentBuildTimestamp + 1), version: '0.1.5',
+}), /清单的版本与发布标签不一致/);
+console.log('Build timestamp regression cases passed');
+
+const previewTag = 'v0.1.6-pre.41.1';
+const latestAndroid = {
+  name: 'BJUT-Auto-Login_0.1.6-pre.41.1_Android_arm64.apk',
+  browser_download_url: `https://github.com/key-zhzr/BJUT-Auto-Login/releases/download/${previewTag}/BJUT-Auto-Login_0.1.6-pre.41.1_Android_arm64.apk`,
+  size: 1000,
+};
+const androidPreview = {
+  ...officialManifest(installed.currentBuildTimestamp + 1),
+  release_tag: previewTag,
+  prerelease: true,
+  assets: [latestAndroid],
+};
+const previewMac = { platform: 'macos', arch: 'arm64', format: 'dmg', currentVersion: '0.1.6' };
+const stableTag = 'v0.1.7';
+const stableMacAsset = {
+  name: 'BJUT-Auto-Login_0.1.7_macOS_arm64.dmg',
+  browser_download_url: `https://github.com/key-zhzr/BJUT-Auto-Login/releases/download/${stableTag}/BJUT-Auto-Login_0.1.7_macOS_arm64.dmg`,
+  size: 2000,
+};
+const stable = { version: '0.1.7', release_tag: stableTag, prerelease: false, assets: [stableMacAsset] };
+const readCandidate = async url => url === officialReleaseManifestUrl(previewTag) ? androidPreview : stable;
+const previewRelease = releaseFromOfficialManifest(androidPreview, installed);
+const stableRelease = releaseFromOfficialManifest(stable, previewMac);
+assert.equal(releaseFromOfficialManifest(androidPreview, previewMac).assets.length, 1, 'partial manifests cannot invent a matching install asset');
+assert.equal((await selectCompatibleUpdate([previewRelease, stableRelease], installed, true, readCandidate)).update.sameVersion, true);
+assert.equal(await selectCompatibleUpdate([previewRelease, stableRelease], installed, false, readCandidate), null);
+assert.equal((await selectCompatibleUpdate([previewRelease, stableRelease], previewMac, true, readCandidate)).release.tag_name, stableTag);
+assert.equal((await selectOfficialUpdate([previewTag], previewMac, true, readCandidate)).release.tag_name, stableTag);
+assert.equal(await getReleaseUpdate(previewRelease, { ...installed, currentBuildTimestamp: androidPreview.build_timestamp }, readCandidate), null);
+assert.throws(() => releaseFromOfficialManifest({ ...androidPreview, release_tag: 'v0.1.8-pre.41.1' }, installed));
+console.log('Partial pre-release and stable fallback regression cases passed');
 
 const paymentUrl = 'weixin://wap/pay?prepayid%3Dwx1234567890&package=123&noncestr=abc123&timestamp=1784697242&sign=BgAAyf6IiX7aEIMn';
 assert.equal(isTrustedWechatLaunchUrl(paymentUrl), true);
@@ -187,7 +256,8 @@ assert.match(relaySessionUrl.pathname, /^\/p\/[0-9A-Za-z_-]+$/);
 assert.equal(relaySessionUrl.search, '');
 assert.equal(relaySessionUrl.hash, '');
 
-assert.equal(normalizeAppTheme('Apple OS 26'), 'apple27');
+assert.equal(normalizeAppTheme('Apple OS 26'), 'basic');
+assert.equal(normalizeAppTheme('apple27'), 'basic');
 assert.equal(normalizeAppTheme('windows'), 'winui');
 assert.equal(normalizeAppTheme('unsupported-theme'), 'basic');
 assert.equal(normalizeAccentColor('orange'), 'orange');
@@ -277,11 +347,21 @@ const darkAppleBootstrap = runThemeBootstrap({
   bjut_color_mode: 'system',
   bjut_accent_color: 'violet',
 }, true);
-assert.equal(darkAppleBootstrap.dataset.theme, 'apple27');
+assert.equal(darkAppleBootstrap.dataset.theme, 'basic');
 assert.equal(darkAppleBootstrap.dataset.colorScheme, 'dark');
 assert.equal(darkAppleBootstrap.dataset.accent, 'violet');
 assert.equal(darkAppleBootstrap.style.values['--accent-color'], '#8b7cf6');
-assert.equal(darkAppleBootstrap.meta, '#000000');
+assert.equal(darkAppleBootstrap.meta, '#0f172a');
+
+const darkWinuiBootstrap = runThemeBootstrap({
+  bjut_theme: 'winui',
+  bjut_color_mode: 'system',
+  bjut_accent_color: 'blue',
+}, true);
+assert.equal(darkWinuiBootstrap.dataset.theme, 'winui');
+assert.equal(darkWinuiBootstrap.dataset.colorScheme, 'dark');
+assert.equal(darkWinuiBootstrap.dataset.accent, 'blue');
+assert.equal(darkWinuiBootstrap.meta, '#202020');
 
 const fallbackBootstrap = runThemeBootstrap({
   bjut_theme: 'removed-theme',
@@ -328,6 +408,19 @@ for (const [hour, minute, open] of [[5,59,false],[6,0,true],[22,59,true],[23,0,f
   assert.equal(rechargeServiceIsOpen(Date.UTC(2026,8,21,hour-8,minute)),open);
 }
 console.log('Beijing recharge-hours boundaries passed');
+
+const {
+  formatDashboardTimestamp,
+} = await import('../src/ui-text.ts');
+
+{
+  const today = new Date(2026, 10, 26, 14, 0, 0);
+  assert.equal(formatDashboardTimestamp('2026-11-26 09:05:03', today), '09:05:03');
+  assert.equal(formatDashboardTimestamp('2026-11-25 23:59:58', today), '2026-11-25 23:59:58');
+  assert.equal(formatDashboardTimestamp('--', today), '--');
+  assert.equal(formatDashboardTimestamp('测试', today), '测试');
+  console.log('Dashboard timestamp formatting cases passed');
+}
 
 const {default:QR} = await import('qrcode');
 const {default:jsQR} = await import('jsqr');

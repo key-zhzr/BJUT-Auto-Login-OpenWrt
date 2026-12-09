@@ -29,6 +29,7 @@ export interface BackendConfig {
   traffic_retention?: {minuteHours:number;hourDays:number;dayDays:number;storageMb?:number};
   prefer_remaining_flow?: boolean;
   preferred_interface?: string;
+  auth_stack?: 'auto' | 'ipv4' | 'ipv6' | 'dual';
   adaptive_network_checks?: boolean;
   accounts?: Partial<AccountView>[];
   auto_login: boolean;
@@ -52,6 +53,10 @@ export interface BackendConfig {
   android_notify_network_status?: boolean;
   android_notify_login_results?: boolean;
   android_notify_background_errors?: boolean;
+  update_channel?: string;
+  auto_check_updates?: boolean;
+  update_check_interval?: string;
+  last_update_check_at?: number;
 }
 
 export interface RechargePreview {
@@ -177,8 +182,11 @@ export interface GitHubRelease {
 export interface OfficialUpdateManifest {
   assets?: GitHubReleaseAsset[];
   version: string;
+  release_tag?: string;
+  prerelease?: boolean;
   notes?: string;
   pub_date?: string;
+  build_timestamp?: number;
   platforms?: Record<string, {
     url: string;
     signature: string;
@@ -190,6 +198,7 @@ export interface UpdateTarget {
   arch: string;
   format: string;
   currentVersion: string;
+  currentBuildTimestamp?: number;
 }
 
 export interface UpdateProgress {
@@ -238,9 +247,16 @@ export interface DiagnosticStep {
   id: string;
   label: string;
   status: 'success' | 'warning' | 'error' | 'skipped' | 'checking';
+  summary?: string;
   message: string;
   durationMs: number;
+  connectivity?: {
+    system: [ConnectivityCell, ConnectivityCell];
+    direct: [ConnectivityCell, ConnectivityCell];
+  };
 }
+
+type ConnectivityCell = Pick<FamilyConnectivity, 'status' | 'durationMs'>;
 
 export interface DiagnosticReport {
   stale?: boolean;
@@ -256,7 +272,7 @@ export interface DiagnosticReport {
 
 export interface FamilyConnectivity {
   addresses: string[];
-  status: 'reachable' | 'unreachable' | 'not_configured' | 'unknown' | 'timeout' | 'checking' | 'dns_error' | 'tls_error' | 'connection_error' | 'response_error';
+  status: 'reachable' | 'unreachable' | 'not_configured' | 'unavailable' | 'unknown' | 'timeout' | 'checking' | 'dns_error' | 'tls_error' | 'connection_error' | 'response_error';
   detail: string;
   durationMs: number;
 }
@@ -316,7 +332,8 @@ export interface AppLogEntry {
   time: string;
   module: string;
   message: string;
-  type: 'info' | 'error' | 'success' | 'debug';
+  type: import('./log-level').LogLevel;
+  outcome?: 'success';
 }
 
 export interface CountdownPayload {
@@ -370,6 +387,8 @@ export interface UserInfo {
   packageDetail?: string | null;
   usedFlow?: string | null;
   billingCycle?: string | null;
+  consumeLimit?: string | null;
+  currentCycleSpend?: string | null;
   updatedAt: string;
   billingError?: string | null;
   loginHistory: BillingLoginRecord[];
@@ -389,6 +408,8 @@ export interface BillingOverview {
   package?: string | null;
   packageDetail?: string | null;
   billingCycle?: string | null;
+  consumeLimit?: string | null;
+  currentCycleSpend?: string | null;
   updatedAt: string;
   loginHistory: BillingLoginRecord[];
   onlineSessions: BillingOnlineSession[];
@@ -435,6 +456,7 @@ export interface BillingServiceState {
   packageScheduled: boolean;
   scheduledPackageId?: string | null;
   scheduledPackage?: string | null;
+  renewalMonthlyFeeTenThousandths?: number | null;
   consumeLimit?: string | null;
   currentCycleSpend?: string | null;
   balance?: string | null;
