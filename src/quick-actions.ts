@@ -14,20 +14,25 @@ export function setupQuickActions(navigate: (page: string) => void) {
             return;
         navigate(action === 'accounts' ? 'accounts' : action === 'billing' ? 'billing-center' : 'dashboard');
         if (action === 'check')
-            await invoke('notify_network_change', { source: '系统快捷入口' });
+            await invoke('trigger_manual_check');
         if (action === 'login' && !confirming) {
             confirming = true;
             const { form, close } = presentationDialog('shortcut-login-dialog', '登录校园网');
             form.addEventListener('presentation-close', () => { confirming = false; });
+            const scrollBody = document.createElement('div');
+            scrollBody.className = 'modal-scroll-body';
             const p = document.createElement('p');
             p.textContent = '使用控制台中当前选择的账号登录？';
-            form.append(p);
+            scrollBody.append(p);
+            form.append(scrollBody);
             const actions = document.createElement('div');
             actions.className = 'modal-actions';
             for (const [label, login] of [['取消', false], ['登录', true]] as const) {
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = login ? 'btn btn-primary' : 'btn btn-secondary';
+                if (!login)
+                    button.setAttribute('data-cancel', '');
                 button.textContent = label;
                 button.onclick = () => { confirming = false; close(); if (login)
                     document.getElementById('btn-login')?.click(); };

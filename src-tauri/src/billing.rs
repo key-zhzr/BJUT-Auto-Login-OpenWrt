@@ -535,7 +535,7 @@ pub(crate) async fn renewal_plan(
     access: &BillingAccess,
     compatibility: VpnCompatibility,
     pool: &std::sync::Mutex<BillingSessionPool>,
-) -> Result<Option<(String, String)>, BillingError> {
+) -> Result<Option<(String, Option<i64>)>, BillingError> {
     let (mut session, _) = acquire_billing_session(pool, access, compatibility).await?;
     let result = async {
         let user = dashboard_user(&session.dashboard_html);
@@ -584,22 +584,16 @@ fn has_scheduled_stop(html: &str) -> bool {
         })
 }
 
-fn renewal_package(service: BillingServiceState) -> Result<(String, String), BillingError> {
+fn renewal_package(service: BillingServiceState) -> Result<(String, Option<i64>), BillingError> {
     if service.package_scheduled {
         let Some(name) = service.scheduled_package else {
             return Err(BillingError::Protocol("尚未确认下月预约套餐".into()));
         };
-        let detail = service
-            .package_options
-            .iter()
-            .find(|option| normalize_text(&option.name) == normalize_text(&name))
-            .map(|option| option.description.clone())
-            .unwrap_or_default();
-        Ok((name, detail))
+        Ok((name, service.renewal_monthly_fee_ten_thousandths))
     } else {
         Ok((
             service.current_package.unwrap_or_default(),
-            service.package_detail.unwrap_or_default(),
+            service.renewal_monthly_fee_ten_thousandths,
         ))
     }
 }
@@ -1097,17 +1091,8 @@ async fn cancel_package_from_page(
             "当前没有可取消的套餐预约".to_string(),
         ));
     }
-    let current_package = dashboard_user(&session.dashboard_html)
-        .service_default
-        .and_then(|service| service.default_name);
-    let scheduled_package = reservation
-        .map(|value| value.scheduled_package.clone())
-        .or_else(|| scheduled_package_name(page));
-    if scheduled_package.is_some()
-        && !package_reservation_is_distinct(
-            current_package.as_deref(),
-            scheduled_package.as_deref(),
-        )
+    if !parse_service_state(&session.dashboard_html, "", "", page, "", reservation)
+        .package_scheduled
     {
         return Err(BillingError::ActionRejected(
             "下一周期将继续使用当前套餐，没有可取消的套餐预约".to_string(),
@@ -2586,7 +2571,10 @@ async fn build_account_discovery_client(
 
     #[cfg(not(target_os = "android"))]
     if let Some(route_context) = route_context {
-        builder = builder.local_address(IpAddr::V4(route_context.physical_ipv4()));
+        let address = route_context.physical_ipv4().ok_or_else(|| {
+            BillingError::Network("当前接口没有可用于计费登录的 IPv4 地址".to_string())
+        })?;
+        builder = builder.local_address(IpAddr::V4(address));
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             builder = builder.interface(route_context.interface_name());
@@ -2599,7 +2587,7 @@ async fn build_account_discovery_client(
 
     if !matches!(compatibility, VpnCompatibility::Minimum) {
         let (lgn_addresses, billing_addresses) = if compatibility == VpnCompatibility::Low {
-            let source = route_context.map(PortalRouteContext::physical_ipv4);
+            let source = route_context.and_then(PortalRouteContext::physical_ipv4);
             let (lgn, billing) = futures_util::future::join(
                 query_campus_dns_ipv4(LGN_HOST, source),
                 query_campus_dns_ipv4(BILLING_HOST, source),
@@ -2901,47 +2889,74 @@ pub(crate) async fn fetch_current_remaining_flow_via_lgn(
     compatibility: VpnCompatibility,
     route_context: Option<&PortalRouteContext>,
 ) -> Result<Option<String>, BillingError> {
+    let Some(snapshot) =
+        fetch_current_billing_snapshot_via_lgn(compatibility, route_context).await?
+    else {
+        return Ok(None);
+    };
+    Ok((snapshot.remaining_flow != "--").then_some(snapshot.remaining_flow))
+}
+
+pub(crate) async fn fetch_current_billing_snapshot_via_lgn(
+    compatibility: VpnCompatibility,
+    route_context: Option<&PortalRouteContext>,
+) -> Result<Option<BillingSnapshot>, BillingError> {
     let Some(session) =
         open_current_billing_dashboard_via_lgn(compatibility, route_context).await?
     else {
         return Ok(None);
     };
     let snapshot = parse_dashboard_bounded(&session.dashboard_html, "").await?;
-    Ok((snapshot.remaining_flow != "--").then_some(snapshot.remaining_flow))
+    Ok(Some(snapshot))
 }
 
 pub(crate) async fn discover_current_campus_account(
     compatibility: VpnCompatibility,
+    route: Option<&PortalRouteContext>,
+    expected_account: Option<&str>,
 ) -> Result<Option<DiscoveredCampusAccount>, BillingError> {
-    let Some(mut session) = open_current_billing_dashboard_via_lgn(compatibility, None).await?
+    let Some(mut session) = open_current_billing_dashboard_via_lgn(compatibility, route).await?
     else {
         return Ok(None);
     };
 
-    for attempt in 0..2 {
-        let account = parse_discovered_account(&session.dashboard_html)?;
-        if account.pass.is_some() || !account.password_is_temporary || attempt == 1 {
-            return Ok(Some(account));
-        }
-        session.dashboard_url.query_pairs_mut().append_pair(
-            "account_refresh",
-            &SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-                .to_string(),
-        );
-        let refreshed = account_discovery_get_follow(
-            &session.client,
-            session.dashboard_url.clone(),
-            &mut session.cookies,
-            None,
-        )
-        .await?;
-        session.dashboard_url = refreshed.0;
-        session.dashboard_html = refreshed.1;
+    let first = checked_dashboard_account(&session.dashboard_html, expected_account)?;
+    if first.pass.is_some() {
+        return Ok(Some(first));
     }
-    Ok(None)
+    // At most one refresh, using the original dashboard's client and cookies.
+    // Never combine the first user's name with a different session's password.
+    session.dashboard_url.query_pairs_mut().append_pair(
+        "account_refresh",
+        &SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .to_string(),
+    );
+    let refreshed = account_discovery_get_follow(
+        &session.client,
+        session.dashboard_url,
+        &mut session.cookies,
+        None,
+    )
+    .await;
+    let Ok((url, html)) = refreshed else {
+        return Ok(Some(first));
+    };
+    if url.host_str() != Some(BILLING_HOST) || !is_billing_dashboard_path(url.path()) {
+        return Err(BillingError::Protocol("账号复核时计费会话已失效".into()));
+    }
+    checked_dashboard_account(&html, Some(&first.user)).map(Some)
+}
+
+fn checked_dashboard_account(
+    html: &str,
+    expected_account: Option<&str>,
+) -> Result<DiscoveredCampusAccount, BillingError> {
+    let account = parse_discovered_account(html)?;
+    validate_current_account(&account.user, expected_account)?;
+    Ok(account)
 }
 
 async fn get_follow(
@@ -3516,6 +3531,14 @@ async fn parse_dashboard_bounded(
     }
 }
 
+fn format_consume_limit(value: f64) -> String {
+    if (value - 999_999.0).abs() < f64::EPSILON {
+        "不限制".to_string()
+    } else {
+        format!("{} 元", compact_decimal(value, 3))
+    }
+}
+
 fn parse_dashboard(html: &str, account: &str) -> BillingSnapshot {
     let user = embedded_user_json(html)
         .and_then(|json| serde_json::from_str::<DashboardUser>(json).ok())
@@ -3563,6 +3586,10 @@ fn parse_dashboard(html: &str, account: &str) -> BillingSnapshot {
             .filter(|value| !value.trim().is_empty()),
         package_detail: service.extend.filter(|value| !value.trim().is_empty()),
         billing_cycle: extract_billing_cycle(html),
+        consume_limit: user.installment_flag.map(format_consume_limit),
+        current_cycle_spend: user
+            .use_money
+            .map(|value| format!("{} 元", compact_decimal(value, 3))),
         updated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         login_history: Vec::new(),
         online_sessions: Vec::new(),
@@ -3928,19 +3955,13 @@ fn parse_service_state(
     user.left_money = user.left_money.or(protect_user.left_money);
     let service = user.service_default.clone().unwrap_or_default();
     let current_package_id = service.id.map(|id| id.to_string());
-    let current_package = service.default_name.clone();
+    let current_package = service.default_name.clone().or_else(|| {
+        active_package_reservation.and_then(|reservation| reservation.current_package.clone())
+    });
     let package_detail = service.extend.clone();
     let scheduled_package = active_package_reservation
         .map(|reservation| reservation.scheduled_package.clone())
         .or_else(|| scheduled_package_name(package_html));
-    let reservation_current_package =
-        active_package_reservation.and_then(|reservation| reservation.current_package.as_deref());
-    let package_scheduled = (active_package_reservation.is_some()
-        || has_package_cancel_control(package_html))
-        && package_reservation_is_distinct(
-            current_package.as_deref().or(reservation_current_package),
-            scheduled_package.as_deref(),
-        );
     let mut package_options = parse_package_options(package_html);
     if let (Some(id), Some(name)) = (current_package_id.as_ref(), current_package.as_ref()) {
         if !package_options.iter().any(|option| option.id == *id) {
@@ -3954,14 +3975,54 @@ fn parse_service_state(
             );
         }
     }
-    let scheduled_package_id = if package_scheduled {
-        let scheduled_name = normalize_text(scheduled_package.as_deref().unwrap_or_default());
+    let has_reservation =
+        active_package_reservation.is_some() || has_package_cancel_control(package_html);
+    let scheduled_package_id = has_reservation
+        .then(|| {
+            if let Some(id) = package_cancel_tag(package_html)
+                .and_then(|tag| {
+                    attribute(tag, "data-package-id").or_else(|| attribute(tag, "data-package"))
+                })
+                .filter(|id| valid_package_id(id))
+            {
+                return Some(id);
+            }
+            let scheduled_name = normalize_text(scheduled_package.as_deref().unwrap_or_default());
+            let mut candidates = package_options.iter().filter(|option| {
+                normalize_text(&option.name).eq_ignore_ascii_case(&scheduled_name)
+            });
+            let matched = candidates.next()?;
+            candidates.next().is_none().then(|| matched.id.clone())
+        })
+        .flatten();
+    let scheduled_package = scheduled_package.or_else(|| {
         package_options
             .iter()
-            .find(|option| normalize_text(&option.name).eq_ignore_ascii_case(&scheduled_name))
-            .map(|option| option.id.clone())
+            .find(|option| Some(&option.id) == scheduled_package_id.as_ref())
+            .map(|option| option.name.clone())
+    });
+    let package_scheduled = has_reservation
+        && match (&current_package_id, &scheduled_package_id) {
+            (Some(current), Some(scheduled)) => current != scheduled,
+            _ => true,
+        };
+    let renewal_monthly_fee_ten_thousandths = if package_scheduled {
+        package_options
+            .iter()
+            .find(|option| Some(&option.id) == scheduled_package_id.as_ref())
+            .and_then(|option| crate::month_end::monthly_fee(&option.name, &option.description))
     } else {
-        None
+        let option = current_package_id
+            .as_ref()
+            .and_then(|id| package_options.iter().find(|option| option.id == *id));
+        crate::month_end::monthly_fee(
+            current_package.as_deref().unwrap_or_default(),
+            package_detail
+                .as_deref()
+                .filter(|detail| !detail.trim().is_empty())
+                .or_else(|| option.map(|option| option.description.as_str()))
+                .unwrap_or_default(),
+        )
     };
     let stopped = user.use_flag == Some(0) || user.stop_reason.is_some();
     let can_stop_now = user.use_flag == Some(1) && has_enabled_element_id(stop_html, "stopNow");
@@ -3982,15 +4043,10 @@ fn parse_service_state(
         can_stop_now,
         can_reopen_now,
         package_scheduled,
-        scheduled_package_id,
+        scheduled_package_id: scheduled_package_id.filter(|_| package_scheduled),
         scheduled_package,
-        consume_limit: user.installment_flag.map(|value| {
-            if (value - 999_999.0).abs() < f64::EPSILON {
-                "不限制".to_string()
-            } else {
-                format!("{} 元", compact_decimal(value, 3))
-            }
-        }),
+        renewal_monthly_fee_ten_thousandths,
+        consume_limit: user.installment_flag.map(format_consume_limit),
         current_cycle_spend: user
             .use_money
             .map(|value| format!("{} 元", compact_decimal(value, 3))),
@@ -4026,19 +4082,6 @@ fn parse_active_package_reservation(
     }))
 }
 
-fn package_reservation_is_distinct(current: Option<&str>, scheduled: Option<&str>) -> bool {
-    let Some(scheduled) = scheduled
-        .map(normalize_text)
-        .filter(|value| !value.is_empty())
-    else {
-        return false;
-    };
-    current
-        .map(normalize_text)
-        .filter(|value| !value.is_empty())
-        .is_none_or(|current| !current.eq_ignore_ascii_case(&scheduled))
-}
-
 fn date_near_label(html: &str, label: &str) -> Option<String> {
     let start = html.find(label)?;
     dates_in(char_boundary_window(html, start, 800))
@@ -4066,11 +4109,15 @@ fn has_package_cancel_control(html: &str) -> bool {
             })
 }
 
-fn scheduled_package_name(html: &str) -> Option<String> {
-    let tag = ["a", "button", "input"]
+fn package_cancel_tag(html: &str) -> Option<&str> {
+    ["a", "button", "input"]
         .into_iter()
         .flat_map(|tag_name| tags(html, tag_name))
-        .find(|tag| attribute(tag, "data-toggle").as_deref() == Some("undoPackage"))?;
+        .find(|tag| attribute(tag, "data-toggle").as_deref() == Some("undoPackage"))
+}
+
+fn scheduled_package_name(html: &str) -> Option<String> {
+    let tag = package_cancel_tag(html)?;
     for name in ["data-package-name", "data-name", "title"] {
         if let Some(value) = attribute(tag, name).map(|value| normalize_text(&value)) {
             if !value.is_empty() && !value.contains("取消") && value.chars().count() <= 80 {
@@ -4117,7 +4164,16 @@ fn has_enabled_element_id(html: &str, id: &str) -> bool {
         })
 }
 
+fn valid_package_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 fn parse_package_options(html: &str) -> Vec<BillingPackageOption> {
+    let mut seen = std::collections::HashSet::new();
     tag_blocks(html, "a")
         .into_iter()
         .filter_map(|(tag, body)| {
@@ -4126,12 +4182,7 @@ fn parse_package_options(html: &str) -> Vec<BillingPackageOption> {
                 return None;
             }
             let id = attribute(tag, "data-package")?;
-            if id.is_empty()
-                || id.len() > 32
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            {
+            if !valid_package_id(&id) {
                 return None;
             }
             let text = html_text(body);
@@ -4142,7 +4193,7 @@ fn parse_package_options(html: &str) -> Vec<BillingPackageOption> {
                 .unwrap_or(name.trim())
                 .trim()
                 .to_string();
-            if name.is_empty() {
+            if name.is_empty() || !seen.insert(id.clone()) {
                 return None;
             }
             Some(BillingPackageOption {
@@ -4662,6 +4713,12 @@ mod tests {
         let temporary = parse_discovered_account(temporary).unwrap();
         assert!(temporary.pass.is_none());
         assert!(temporary.password_is_temporary);
+        assert!(checked_dashboard_account(html, Some(&temporary.user)).is_ok());
+        let changed = html.replace("25000000", "25000001");
+        assert!(matches!(
+            checked_dashboard_account(&changed, Some(&temporary.user)),
+            Err(BillingError::ActionRejected(_))
+        ));
     }
 
     #[test]
@@ -4781,7 +4838,7 @@ mod tests {
     fn parses_dashboard_without_deserializing_private_fields() {
         let html = r#"
             <script>(function (user) { window.user = user || {}; })({
-              "leftMoney":12.3456,"useFlag":1,
+              "leftMoney":12.3456,"installmentFlag":60,"useMoney":3.5,"useFlag":1,
               "userRealName":"private","userPassword":"private",
               "serviceDefault":{"defaultName":"测试套餐","extend":"套餐说明"}
             });</script>
@@ -4798,6 +4855,8 @@ mod tests {
         assert_eq!(snapshot.used_flow.as_deref(), Some("1024 MB"));
         assert_eq!(snapshot.status.as_deref(), Some("正常"));
         assert_eq!(snapshot.package.as_deref(), Some("测试套餐"));
+        assert_eq!(snapshot.consume_limit.as_deref(), Some("60 元"));
+        assert_eq!(snapshot.current_cycle_spend.as_deref(), Some("3.5 元"));
         assert_eq!(
             snapshot.billing_cycle.as_deref(),
             Some("2026-07-01 至 2026-07-31")
@@ -5047,19 +5106,29 @@ mod tests {
     }
 
     #[test]
-    fn package_reservation_requires_a_different_next_cycle_package() {
-        assert!(!package_reservation_is_distinct(
-            Some("本科生10元套餐"),
-            None,
+    fn same_named_packages_require_an_id_to_determine_the_next_cycle() {
+        let dashboard = r#"<script>(function(user){window.user=user;})({"serviceDefault":{"id":1,"defaultName":"0元套餐"}});</script>"#;
+        let options = r#"
+            <a class="pick-card" data-package="1">套餐：0元套餐 描述：40GB（赠送）</a>
+            <a class="pick-card" data-package="2">套餐：0元套餐 描述：0GB</a>
+        "#;
+        let reservation = ActivePackageReservation {
+            current_package: Some("0元套餐".into()),
+            scheduled_package: "0元套餐".into(),
+        };
+        let parse =
+            |page: &str| parse_service_state(dashboard, "", "", page, "", Some(&reservation));
+        let ambiguous = parse(options);
+        assert_eq!(ambiguous.package_options.len(), 2);
+        assert!(ambiguous.package_scheduled);
+        assert_eq!(ambiguous.scheduled_package_id, None);
+        assert_eq!(ambiguous.renewal_monthly_fee_ten_thousandths, None);
+
+        let identified = parse(&format!(
+            "{options}<button data-toggle='undoPackage' data-package-id='2'>取消</button>"
         ));
-        assert!(!package_reservation_is_distinct(
-            Some("本科生10元套餐"),
-            Some(" 本科生10元套餐 "),
-        ));
-        assert!(package_reservation_is_distinct(
-            Some("本科生10元套餐"),
-            Some("本科生20元套餐"),
-        ));
+        assert_eq!(identified.scheduled_package_id.as_deref(), Some("2"));
+        assert_eq!(identified.renewal_monthly_fee_ten_thousandths, Some(0));
     }
 
     #[test]
@@ -5098,9 +5167,9 @@ mod tests {
         assert_eq!(state.scheduled_package_id.as_deref(), Some("6"));
         assert_eq!(state.scheduled_package.as_deref(), Some("本科生默认套餐"));
         assert!(state.package_options.iter().any(|option| option.id == "7"));
-        let (name, detail) = renewal_package(state).unwrap();
+        let (name, fee) = renewal_package(state).unwrap();
         assert_eq!(name, "本科生默认套餐");
-        assert_ne!(detail, "当前套餐", "预约套餐不能借用旧套餐费用");
+        assert_eq!(fee, None, "预约套餐不能借用旧套餐费用");
         let current = renewal_package(parse_service_state(
             dashboard,
             "",
@@ -5110,7 +5179,7 @@ mod tests {
             None,
         ))
         .unwrap();
-        assert_eq!(current, ("本科生10元套餐".into(), "当前套餐".into()));
+        assert_eq!(current, ("本科生10元套餐".into(), Some(100_000)));
     }
 
     #[test]

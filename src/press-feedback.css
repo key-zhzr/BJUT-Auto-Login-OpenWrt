@@ -1,0 +1,214 @@
+/* Unified Hover (zero upward lift) & FlClash Press Animations:
+ * - List rows, menu options, desktop sidebar links, and mobile About action rows
+ *   render an InkSparkle shader wave without shrinking (`transform: none`).
+ * - Standalone buttons, icon buttons, FABs, pills, and closed select triggers use
+ *   spring ElasticPress (`scale` + pointer-follow displacement via `press-feedback.ts`),
+ *   while switch thumbs preserve tactile drag/press stretch. */
+
+:root {
+  --press-ripple-color: rgba(15, 23, 42, 0.14);
+  --press-ripple-solid-color: rgba(255, 255, 255, 0.28);
+}
+
+:root[data-color-scheme="dark"] {
+  --press-ripple-color: rgba(255, 255, 255, 0.18);
+}
+
+.is-ripple-rel {
+  position: relative;
+}
+
+.press-ripple-host {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.press-sparkle-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.is-elastic-pressing {
+  will-change: transform;
+  transform-origin: center center;
+}
+
+/* Remove upward hover lift anywhere while preserving crisp tint highlights */
+@media (hover: hover) and (pointer: fine) {
+  :root[data-theme] body:not(.is-android) :is(
+    .btn,
+    .billing-payment-method,
+    .billing-package-option,
+    .settings-nav-item,
+    .network-adapter-row,
+    .diagnostic-step,
+    .page-circle-btn,
+    .btn-icon,
+    .diagnostic-info-icon-btn,
+    #btn-scroll-logs.logs-scroll-fab
+  ):not(.is-elastic-pressing):hover {
+    transform: none;
+  }
+
+  :root[data-theme] body:not(.is-android) #btn-scroll-logs.logs-scroll-fab.is-visible:not(.is-elastic-pressing):hover {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Preserve JS ElasticPress spring transforms (disable CSS :active transform/transition competition) */
+:root[data-theme] :is(
+  .btn,
+  .page-circle-btn,
+  .basic-sheet-icon-btn,
+  .dashboard-widget-remove-btn,
+  .header-overflow-trigger,
+  .logs-pill-btn,
+  .btn-icon,
+  .diagnostic-info-icon-btn,
+  .billing-back-button,
+  .account-avatar,
+  .logs-source-switcher.is-switchable,
+  .custom-select:not(.open):not(.closing):not(.is-morphing) > .custom-select-trigger,
+  #btn-scroll-logs.logs-scroll-fab.is-visible
+).is-elastic-pressing {
+  transition-property: background-color, border-color, color, box-shadow !important;
+}
+
+:root[data-theme] :is(
+  .btn,
+  .page-circle-btn,
+  .basic-sheet-icon-btn,
+  .dashboard-widget-remove-btn,
+  .header-overflow-trigger,
+  .logs-pill-btn,
+  .btn-icon,
+  .diagnostic-info-icon-btn,
+  .billing-back-button,
+  .account-avatar,
+  .logs-source-switcher.is-switchable,
+  .custom-select:not(.open):not(.closing):not(.is-morphing) > .custom-select-trigger,
+  #btn-scroll-logs.logs-scroll-fab.is-visible
+):not(:disabled):not([aria-disabled="true"]):active {
+  filter: none !important;
+  opacity: 1 !important;
+}
+
+/* Prevent shrink on InkSparkle rows, menu options, and mobile About row buttons */
+:root[data-theme] :is(
+  body:not(.is-desktop) #settings-about .settings-about-actions > .btn,
+  .settings-nav-item,
+  .custom-option,
+  .header-overflow-item,
+  .desktop-context-menu-item,
+  body.is-desktop #nav .nav-item,
+  body.is-desktop #nav .nav-tree-link,
+  body.is-desktop .billing-section-nav-button,
+  .billing-package-option,
+  .billing-payment-method,
+  .network-adapter-row,
+  .diagnostic-step,
+  .switch-account-option,
+  details > summary,
+  .setting-item.is-row-interactive,
+  #dashboard-flow-card,
+  .dashboard-addable-item
+):not(:disabled):not([aria-disabled="true"]):active {
+  transform: none !important;
+  filter: none !important;
+  opacity: 1 !important;
+}
+
+/* Native checkbox/radio tactile scale-up fallback */
+:root[data-theme] :is(
+  input[type="checkbox"]:not(.switch input),
+  input[type="radio"]
+) {
+  transition: transform 165ms cubic-bezier(0.22, 1.32, 0.36, 1), background-color 150ms ease, border-color 150ms ease;
+}
+
+:root[data-theme] :is(
+  input[type="checkbox"]:not(.switch input),
+  input[type="radio"]
+):not(:disabled):not([aria-disabled="true"]):active {
+  transform: scale(1.08) !important;
+  transition-duration: 95ms !important;
+}
+
+/* Switch thumb stretch / grow on press (`变大`) */
+:root[data-theme]:not([data-theme="apple27"]):not([data-theme="winui"]) .slider::before,
+:root[data-theme]:not([data-theme="apple27"]):not([data-theme="winui"]) .slider:before {
+  border-radius: 999px;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1.25, 0.36, 1),
+    width 135ms cubic-bezier(0.22, 1.25, 0.36, 1),
+    height 135ms cubic-bezier(0.22, 1.25, 0.36, 1),
+    left 135ms ease,
+    bottom 135ms ease;
+}
+
+:root[data-theme]:not([data-theme="apple27"]):not([data-theme="winui"]) .switch:not(.is-dragging):active input:not(:disabled) + .slider {
+  filter: none !important;
+  opacity: 1 !important;
+}
+
+:root[data-theme]:not([data-theme="apple27"]):not([data-theme="winui"]) .switch:not(.is-dragging):active input:not(:disabled) + .slider::before,
+:root[data-theme]:not([data-theme="apple27"]):not([data-theme="winui"]) .switch:not(.is-dragging):active input:not(:disabled) + .slider:before {
+  width: 24px;
+  height: 20px;
+  left: 3px;
+  bottom: 3px;
+}
+
+:root[data-theme]:not([data-theme="apple27"]):not([data-theme="winui"]) .switch:not(.is-dragging):active input:checked:not(:disabled) + .slider::before,
+:root[data-theme]:not([data-theme="apple27"]):not([data-theme="winui"]) .switch:not(.is-dragging):active input:checked:not(:disabled) + .slider:before {
+  transform: translateX(20px);
+}
+
+:root[data-theme="apple27"] body.is-desktop .switch:not(.is-dragging):active input:not(:disabled) + .slider::before,
+:root[data-theme="apple27"] body.is-desktop .switch:not(.is-dragging):active input:not(:disabled) + .slider:before {
+  width: 18px;
+}
+
+:root[data-theme="apple27"] body.is-desktop .switch:not(.is-dragging):active input:checked:not(:disabled) + .slider::before,
+:root[data-theme="apple27"] body.is-desktop .switch:not(.is-dragging):active input:checked:not(:disabled) + .slider:before {
+  transform: translateX(10px);
+}
+
+:root[data-theme="apple27"] body:not(.is-desktop) .switch:not(.is-dragging):active input:not(:disabled) + .slider::before,
+:root[data-theme="apple27"] body:not(.is-desktop) .switch:not(.is-dragging):active input:not(:disabled) + .slider:before {
+  width: 30px;
+}
+
+:root[data-theme="apple27"] body:not(.is-desktop) .switch:not(.is-dragging):active input:checked:not(:disabled) + .slider::before,
+:root[data-theme="apple27"] body:not(.is-desktop) .switch:not(.is-dragging):active input:checked:not(:disabled) + .slider:before {
+  transform: translateX(15px);
+}
+
+/* Preserve mobile liquid-glass dock interaction ownership */
+:root[data-theme]:not([data-theme="winui"]) body:not(.is-desktop) :is(#nav .nav-item, #billing-center .billing-mobile-nav .billing-section-nav-button):active {
+  transform: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .press-ripple-host,
+  .press-sparkle-canvas {
+    display: none !important;
+  }
+
+  :root[data-theme] :is(
+    input[type="checkbox"]:not(.switch input),
+    input[type="radio"]
+  ):active {
+    transform: none !important;
+    transition: none !important;
+  }
+}

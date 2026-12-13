@@ -83,6 +83,8 @@ pub(crate) struct AppConfig {
     pub(crate) saved_router: Option<SavedRouter>,
     #[serde(default)]
     pub(crate) preferred_interface: String,
+    #[serde(default)]
+    pub(crate) auth_stack: crate::portal_auth::AuthStack,
     #[serde(default = "default_true")]
     pub(crate) adaptive_network_checks: bool,
     #[serde(default)]
@@ -132,6 +134,17 @@ pub(crate) struct AppConfig {
     pub(crate) android_notify_login_results: bool,
     #[serde(default = "default_true", alias = "androidNotifyBackgroundErrors")]
     pub(crate) android_notify_background_errors: bool,
+    #[serde(default = "default_update_channel", alias = "updateChannel")]
+    pub(crate) update_channel: String,
+    #[serde(default = "default_true", alias = "autoCheckUpdates")]
+    pub(crate) auto_check_updates: bool,
+    #[serde(
+        default = "default_update_check_interval",
+        alias = "updateCheckInterval"
+    )]
+    pub(crate) update_check_interval: String,
+    #[serde(default, alias = "lastUpdateCheckAt")]
+    pub(crate) last_update_check_at: u64,
     #[serde(
         default,
         rename = "campusServiceSessions",
@@ -204,6 +217,14 @@ pub(crate) fn default_flow_alert_threshold() -> f64 {
 
 pub(crate) fn default_android_notification_mode() -> String {
     "combined".to_string()
+}
+
+pub(crate) fn default_update_channel() -> String {
+    "release".to_string()
+}
+
+pub(crate) fn default_update_check_interval() -> String {
+    "daily".to_string()
 }
 
 /// Earlier builds enabled collection by default. A missing scope requires a
